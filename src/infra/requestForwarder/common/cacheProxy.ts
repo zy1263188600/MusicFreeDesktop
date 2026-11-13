@@ -27,11 +27,24 @@ import {
 const UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
 /** 单块回源允许的最大读取量：块大小 + 1 字节用于检测超长 */
 const PIECE_OVERFLOW_ALLOWANCE = 1;
+/** 触发音源刷新的鉴权失败状态 */
+const AUTH_FAILURE_STATUS = new Set([401, 403, 410]);
+
+/** 同一 cacheKey + 块索引的并发回源去重 */
+const inFlightPieces = new Map<string, Promise<Buffer>>();
 
 export interface ICacheProxyOptions {
     store: PlayCacheStore;
     httpAgent?: http.Agent;
     httpsAgent?: http.Agent;
+    /** 回源鉴权失败时，请求主进程用插件重新取源 */
+    resolveSource?: (
+        cacheKey: string,
+    ) => Promise<{ url: string; headers?: Record<string, string> } | null>;
+    /** 获取 worker 内存中的新音源覆盖（刷新成功后设置） */
+    getSourceOverride?: (
+        cacheKey: string,
+    ) => { url: string; headers?: Record<string, string> } | undefined;
 }
 
 interface IUpstreamResponse {
@@ -153,6 +166,37 @@ function openUpstream(
 
         req.end();
     });
+}
+
+/**
+ * 回源；鉴权失败时触发一次音源刷新并重试。
+ * 刷新结果由 worker 保存在内存 override，后续请求会直接使用新 URL。
+ */
+async function openUpstreamWithRefresh(
+    targetUrl: URL,
+    headers: Record<string, string>,
+    extraHeaders: Record<string, string>,
+    options: ICacheProxyOptions,
+    cacheKey: string,
+): Promise<IUpstreamResponse> {
+    const response = await openUpstream(targetUrl, headers, extraHeaders, options);
+    if (!AUTH_FAILURE_STATUS.has(response.statusCode) || !options.resolveSource) {
+        return response;
+    }
+
+    response.stream.destroy();
+    const refreshed = await options.resolveSource(cacheKey);
+    if (!refreshed?.url) return response;
+
+    let nextUrl: URL;
+    try {
+        nextUrl = new URL(refreshed.url);
+    } catch {
+        return response;
+    }
+    if (!isForwardableUrl(nextUrl)) return response;
+
+    return openUpstream(nextUrl, refreshed.headers ?? headers, extraHeaders, options);
 }
 
 /** 收集整个响应体，超过 maxBytes 立即中止 */
@@ -281,16 +325,18 @@ async function probeUpstream(
     headers: Record<string, string>,
     start: number,
     options: ICacheProxyOptions,
+    cacheKey: string,
 ): Promise<ProbeResult> {
     const pieceSize = options.store.getPieceSize();
     const alignedStart = Math.floor(start / pieceSize) * pieceSize;
     const alignedEnd = alignedStart + pieceSize - 1;
 
-    const response = await openUpstream(
+    const response = await openUpstreamWithRefresh(
         targetUrl,
         headers,
         { Range: `bytes=${alignedStart}-${alignedEnd}` },
         options,
+        cacheKey,
     );
 
     if (response.statusCode !== 206) {
@@ -336,17 +382,31 @@ async function fetchPiece(
     targetUrl: URL,
     headers: Record<string, string>,
     options: ICacheProxyOptions,
+    cacheKey: string,
 ): Promise<Buffer> {
     const store = options.store;
     const start = store.getPieceStart(entry, index);
     const end = store.getPieceEnd(entry, index);
     const expectedLength = end - start + 1;
 
-    const response = await openUpstream(
-        targetUrl,
-        headers,
+    // 刷新成功后后续块直接使用新音源，避免每个块都撞一次 403
+    const override = options.getSourceOverride?.(cacheKey);
+    let sourceUrl = targetUrl;
+    if (override?.url) {
+        try {
+            sourceUrl = new URL(override.url);
+        } catch {
+            sourceUrl = targetUrl;
+        }
+    }
+    const sourceHeaders = override?.headers ?? headers;
+
+    const response = await openUpstreamWithRefresh(
+        sourceUrl,
+        sourceHeaders,
         { Range: `bytes=${start}-${end}` },
         options,
+        cacheKey,
     );
     if (response.statusCode !== 206) {
         response.stream.destroy();
@@ -377,6 +437,28 @@ async function fetchPiece(
     return data;
 }
 
+/** 同一块并发请求共享一次回源，避免切歌/多窗口重复拉流 */
+function fetchPieceDedup(
+    entry: IPlayCacheEntry,
+    index: number,
+    targetUrl: URL,
+    headers: Record<string, string>,
+    options: ICacheProxyOptions,
+    cacheKey: string,
+): Promise<Buffer> {
+    const inflightKey = `${cacheKey}\u0001${index}`;
+    const existing = inFlightPieces.get(inflightKey);
+    if (existing) return existing;
+
+    const promise = fetchPiece(entry, index, targetUrl, headers, options, cacheKey).finally(() => {
+        if (inFlightPieces.get(inflightKey) === promise) {
+            inFlightPieces.delete(inflightKey);
+        }
+    });
+    inFlightPieces.set(inflightKey, promise);
+    return promise;
+}
+
 /**
  * 处理一个带 cacheKey 的播放/下载请求。
  * 失败时尽量回 502；已经开始写响应则直接断开，让客户端重试。
@@ -390,11 +472,24 @@ export async function handleCachedRequest(
     options: ICacheProxyOptions,
 ): Promise<void> {
     const store = options.store;
+
+    // 音源刷新成功后，worker 会把新 URL 存在内存里；后续 Range 请求优先使用它
+    const override = options.getSourceOverride?.(cacheKey);
+    let sourceUrl = targetUrl;
+    if (override?.url) {
+        try {
+            sourceUrl = new URL(override.url);
+        } catch {
+            sourceUrl = targetUrl;
+        }
+    }
+    const sourceHeaders = override?.headers ?? headers;
+
     let entry = await store.get(cacheKey);
 
     if (!entry) {
         const probeStart = getProbeStart(clientReq.headers.range, store.getPieceSize());
-        const probe = await probeUpstream(targetUrl, headers, probeStart, options);
+        const probe = await probeUpstream(sourceUrl, sourceHeaders, probeStart, options, cacheKey);
         if (probe.kind === 'passthrough') {
             await pipeToClient(probe.response, clientRes);
             return;
@@ -440,7 +535,7 @@ export async function handleCachedRequest(
 
         let data = await store.readPiece(entry, index);
         if (!data) {
-            data = await fetchPiece(entry, index, targetUrl, headers, options);
+            data = await fetchPieceDedup(entry, index, sourceUrl, sourceHeaders, options, cacheKey);
         }
 
         const pieceStart = store.getPieceStart(entry, index);

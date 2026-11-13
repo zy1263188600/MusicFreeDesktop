@@ -13,3 +13,16 @@ export function buildPlayCacheKey(
 ): string {
     return [platform ?? '', String(id ?? ''), quality ?? 'unknown'].join(SEPARATOR);
 }
+
+export interface IPlayCacheKeyParts {
+    platform: string;
+    id: string;
+    quality: string;
+}
+
+/** 从缓存 key 还原歌曲信息；格式不符时返回 null */
+export function parsePlayCacheKey(key: string): IPlayCacheKeyParts | null {
+    const parts = key.split(SEPARATOR);
+    if (parts.length !== 3) return null;
+    return { platform: parts[0], id: parts[1], quality: parts[2] };
+}

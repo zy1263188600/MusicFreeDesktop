@@ -25,7 +25,7 @@ import proxyManager from '@main/core/proxyManager';
 import { handleDeepLink } from '@main/core/deepLink';
 import localPluginDefine from './core/builtinPlugins/localPlugin';
 import windowDrag from '@infra/windowDrag/main';
-import { LOCAL_PLUGIN_HASH } from '@common/constant';
+import { LOCAL_PLUGIN_HASH, QUALITY_KEYS } from '@common/constant';
 import fs from 'fs';
 import path from 'path';
 
@@ -122,6 +122,34 @@ async function bootstrapInfra(windowManager: IWindowManager) {
         mediaMeta: mediaMetaProvider,
         musicItemProvider,
         windowManager,
+    });
+
+    // 缓存代理遇到签名 URL 过期时，用插件重新取源（播放与下载共用）
+    requestForwarder.setSourceResolver(async (platform, id, quality) => {
+        const musicItem = musicItemProvider.getRawMusicItem(platform, id);
+        if (!musicItem) return null;
+
+        const configQuality = appConfig.getConfigByKey('playMusic.defaultQuality') ?? 'standard';
+        const targetQuality =
+            quality === 'unknown' ? configQuality : (quality as IMusic.IQualityKey);
+        const fallback =
+            appConfig.getConfigByKey('playMusic.whenQualityMissing') === 'higher'
+                ? 'higher'
+                : 'lower';
+
+        const source = await pluginManager.getMediaSource(
+            musicItem,
+            targetQuality,
+            QUALITY_KEYS,
+            fallback,
+        );
+        if (!source?.url) return null;
+
+        return {
+            url: source.url,
+            headers: source.headers,
+            quality: source.quality,
+        };
     });
 
     downloadManager.setup({

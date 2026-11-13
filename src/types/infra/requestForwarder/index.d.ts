@@ -22,12 +22,28 @@ export interface IPlayCacheInfo {
     entries: number;
 }
 
+/** 主进程重新获取到的音源 */
+export interface ISourceRefreshResult {
+    url: string;
+    headers?: Record<string, string>;
+    quality?: string;
+}
+
 /** Worker → Main 进程消息 */
-export type IWorkerMessage = { type: 'ready'; port: number } | { type: 'error'; error: string };
+export type IWorkerMessage =
+    | { type: 'ready'; port: number }
+    | { type: 'error'; error: string }
+    | { type: 'refresh-source'; requestId: string; cacheKey: string };
 
 /** Main → Worker 消息 */
 export type IMainMessage =
     | { type: 'init'; token: string; cacheDir?: string }
     | { type: 'shutdown' }
     | { type: 'clear-cache' }
+    | {
+          type: 'refresh-source-result';
+          requestId: string;
+          source?: ISourceRefreshResult;
+          error?: string;
+      }
     | { type: 'update-proxy'; proxyUrl: string | null };

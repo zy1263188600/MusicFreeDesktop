@@ -20,7 +20,11 @@ import crypto from 'crypto';
 import { pipeline } from 'stream';
 import { HttpProxyAgent } from 'http-proxy-agent';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import type { IWorkerMessage, IMainMessage } from '@appTypes/infra/requestForwarder';
+import type {
+    IWorkerMessage,
+    IMainMessage,
+    ISourceRefreshResult,
+} from '@appTypes/infra/requestForwarder';
 import { safeParse } from '@common/safeSerialize';
 import { CACHE_KEY_PARAM, TOKEN_PARAM } from './common/constant';
 import { PlayCacheStore } from './common/cacheStore';
@@ -325,6 +329,58 @@ function postMessage(message: IWorkerMessage): void {
     process.parentPort?.postMessage(message);
 }
 
+// ─── 音源过期刷新 ───
+
+/** 同一首歌刷新后的新音源；后续 Range 请求优先使用 */
+const sourceOverrides = new Map<string, ISourceRefreshResult>();
+/** 同一 key 的刷新去重 */
+const refreshInFlight = new Map<string, Promise<ISourceRefreshResult | null>>();
+/** 等待主进程返回的请求 */
+const pendingRefresh = new Map<string, (source: ISourceRefreshResult | null) => void>();
+/** 每个 key 的刷新冷却，避免插件被连续 Range 请求打爆 */
+const lastRefreshAt = new Map<string, number>();
+
+const REFRESH_COOLDOWN_MS = 30_000;
+const REFRESH_TIMEOUT_MS = 10_000;
+
+/**
+ * 请求主进程用插件重新取源。
+ * 成功返回新 URL/headers；失败或冷却中返回 null，调用方按原错误处理。
+ */
+function refreshSource(cacheKey: string): Promise<ISourceRefreshResult | null> {
+    if (Date.now() - (lastRefreshAt.get(cacheKey) ?? 0) < REFRESH_COOLDOWN_MS) {
+        return Promise.resolve(null);
+    }
+    const existing = refreshInFlight.get(cacheKey);
+    if (existing) return existing;
+
+    const promise = new Promise<ISourceRefreshResult | null>((resolve) => {
+        const requestId = crypto.randomUUID();
+        const timer = setTimeout(() => {
+            pendingRefresh.delete(requestId);
+            resolve(null);
+        }, REFRESH_TIMEOUT_MS);
+        pendingRefresh.set(requestId, (source) => {
+            clearTimeout(timer);
+            resolve(source);
+        });
+        postMessage({ type: 'refresh-source', requestId, cacheKey });
+    })
+        .then((source) => {
+            if (source) sourceOverrides.set(cacheKey, source);
+            return source;
+        })
+        .finally(() => {
+            lastRefreshAt.set(cacheKey, Date.now());
+            if (refreshInFlight.get(cacheKey) === promise) {
+                refreshInFlight.delete(cacheKey);
+            }
+        });
+
+    refreshInFlight.set(cacheKey, promise);
+    return promise;
+}
+
 /** 启动代理服务器 */
 function startServer(port: number): void {
     server = http.createServer((req, res) => {
@@ -375,6 +431,8 @@ function startServer(port: number): void {
                 store: cacheStore,
                 httpAgent,
                 httpsAgent,
+                resolveSource: refreshSource,
+                getSourceOverride: (key) => sourceOverrides.get(key),
             }).catch((err) => {
                 console.error('[RequestForwarder Worker] Cache proxy error:', err?.message ?? err);
                 if (!res.headersSent && res.writable) {
@@ -447,6 +505,14 @@ process.parentPort?.on('message', (e: Electron.MessageEvent) => {
                     err?.message ?? err,
                 );
             });
+            break;
+        }
+        case 'refresh-source-result': {
+            const resolve = pendingRefresh.get(data.requestId);
+            if (resolve) {
+                pendingRefresh.delete(data.requestId);
+                resolve(data.source ?? null);
+            }
             break;
         }
         case 'shutdown': {

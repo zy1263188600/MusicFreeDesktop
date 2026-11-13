@@ -18,10 +18,12 @@ import type {
     IMainMessage,
     IPlayCacheInfo,
     IRequestForwarderInfo,
+    ISourceRefreshResult,
     IWorkerMessage,
 } from '@appTypes/infra/requestForwarder';
 import appConfig from '@infra/appConfig/main';
 import { CACHE_KEY_PARAM, IPC, PLAY_CACHE_DIR_NAME, TOKEN_PARAM } from './common/constant';
+import { parsePlayCacheKey } from './common/cacheKey';
 import { readCacheMetaFiles } from './common/cacheStore';
 
 const MAX_RESTART_COUNT = 5;
@@ -42,6 +44,10 @@ class RequestForwarder {
     private pruneTimer: ReturnType<typeof setInterval> | null = null;
     private lastProxyUrl: string | null = null;
     private cacheDir: string | null = null;
+    /** 由 main/index 注入：用插件重新取源，供缓存代理处理签名 URL 过期 */
+    private sourceResolver:
+        | ((platform: string, id: string, quality: string) => Promise<ISourceRefreshResult | null>)
+        | null = null;
 
     /**
      * 访问令牌：每次应用启动生成一次，worker 重启时沿用，
@@ -99,6 +105,20 @@ class RequestForwarder {
     /** 设置 windowManager（延迟注入） */
     public setWindowManager(windowManager: IWindowManager): void {
         this.windowManager = windowManager;
+    }
+
+    /**
+     * 注入音源解析器。
+     * 缓存代理回源遇到 401/403/410 时用它重新调用插件获取新签名 URL。
+     */
+    public setSourceResolver(
+        resolver: (
+            platform: string,
+            id: string,
+            quality: string,
+        ) => Promise<ISourceRefreshResult | null>,
+    ): void {
+        this.sourceResolver = resolver;
     }
 
     /** 获取当前代理服务器端口 */
@@ -204,6 +224,47 @@ class RequestForwarder {
             }
         }
         return this.getCacheInfo();
+    }
+
+    /** 处理 worker 的音源刷新请求 */
+    private async handleRefreshSource(requestId: string, cacheKey: string): Promise<void> {
+        const parts = parsePlayCacheKey(cacheKey);
+        if (!parts || !this.sourceResolver) {
+            this.postToWorker({
+                type: 'refresh-source-result',
+                requestId,
+                error: !parts ? 'invalid-cache-key' : 'no-source-resolver',
+            });
+            return;
+        }
+
+        try {
+            const source = await this.sourceResolver(parts.platform, parts.id, parts.quality);
+            if (!source?.url) {
+                this.postToWorker({
+                    type: 'refresh-source-result',
+                    requestId,
+                    error: 'no-source',
+                });
+                return;
+            }
+            // 音质变化不能写回旧 key，否则会把不同码率的数据拼进同一份缓存
+            if (parts.quality !== 'unknown' && source.quality && source.quality !== parts.quality) {
+                this.postToWorker({
+                    type: 'refresh-source-result',
+                    requestId,
+                    error: 'quality-mismatch',
+                });
+                return;
+            }
+            this.postToWorker({ type: 'refresh-source-result', requestId, source });
+        } catch (e: any) {
+            this.postToWorker({
+                type: 'refresh-source-result',
+                requestId,
+                error: e?.message ?? 'refresh-failed',
+            });
+        }
     }
 
     /** 按最近访问时间清理超出上限的缓存条目 */
@@ -340,6 +401,10 @@ class RequestForwarder {
                 }
                 case 'error': {
                     console.error('[RequestForwarder] Worker reported error:', message.error);
+                    break;
+                }
+                case 'refresh-source': {
+                    void this.handleRefreshSource(message.requestId, message.cacheKey);
                     break;
                 }
             }
