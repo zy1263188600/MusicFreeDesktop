@@ -1,1 +1,6 @@
-pnpm lint-staged
+# 兼容 npm / pnpm：优先使用 pnpm，未安装时回退 npm，均执行本地安装的 lint-staged
+if command -v pnpm >/dev/null 2>&1; then
+    pnpm exec lint-staged
+else
+    npm exec -- lint-staged
+fi
