@@ -6,7 +6,7 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { IRequestForwarderInfo } from '@appTypes/infra/requestForwarder';
+import type { IPlayCacheInfo, IRequestForwarderInfo } from '@appTypes/infra/requestForwarder';
 import { IPC, CONTEXT_BRIDGE_KEY } from './common/constant';
 
 const mod = {
@@ -23,6 +23,12 @@ const mod = {
             ipcRenderer.removeListener(IPC.INFO_CHANGED, handler);
         };
     },
+
+    /** 播放缓存占用信息 */
+    getCacheInfo: (): Promise<IPlayCacheInfo> => ipcRenderer.invoke(IPC.GET_CACHE_INFO),
+
+    /** 清空播放缓存 */
+    clearCache: (): Promise<IPlayCacheInfo> => ipcRenderer.invoke(IPC.CLEAR_CACHE),
 };
 
 contextBridge.exposeInMainWorld(CONTEXT_BRIDGE_KEY, mod);

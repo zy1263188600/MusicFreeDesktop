@@ -12,6 +12,9 @@ import path from 'path';
 import axios from 'axios';
 import { safeParse } from '@common/safeSerialize';
 import type { IDownloadTask } from '@appTypes/infra/downloadManager';
+import requestForwarder from '@infra/requestForwarder/main';
+import { buildPlayCacheKey } from '@infra/requestForwarder/common/cacheKey';
+import appConfig from '@infra/appConfig/main';
 
 /** MIME → 文件扩展名映射 */
 const MIME_TO_EXT: Record<string, string> = {
@@ -54,7 +57,7 @@ export class DownloadTask {
         try {
             const mediaSource = safeParse<Record<string, any>>(this.task.mediaSource ?? '');
             if (!mediaSource) throw new Error('Invalid mediaSource');
-            const url = mediaSource.url;
+            let url = mediaSource.url;
             if (!url) throw new Error('No download URL');
 
             // 1. 检查已有临时文件（断点续传）
@@ -78,6 +81,18 @@ export class DownloadTask {
             }
             if (existingBytes > 0) {
                 headers['Range'] = `bytes=${existingBytes}-`;
+            }
+
+            // 走播放缓存代理：已缓存的块直接命中，只有缺口回源。
+            // Range 由下载器作为真实请求头发给代理，这里不塞进 URL 参数。
+            if (appConfig.getConfigByKey('playCache.enabled') !== false) {
+                const proxyHeaders = { ...headers };
+                delete proxyHeaders['Range'];
+                url = requestForwarder.buildProxyUrl(
+                    url,
+                    proxyHeaders,
+                    buildPlayCacheKey(this.task.platform, this.task.musicId, this.task.quality),
+                );
             }
 
             // 3. 发起请求

@@ -71,6 +71,11 @@ interface _IAppConfig {
     /** 下载启动间隔的随机抖动（秒），实际间隔在 interval ± jitter 之间 */
     'download.intervalJitter': number;
 
+    /** 在线播放缓存：边播边按块缓存，供下载/指纹复用 */
+    'playCache.enabled': boolean;
+    /** 播放缓存上限（GB），超过后按最近访问清理 */
+    'playCache.maxSizeGB': number;
+
     /** 是否自动升级插件 */
     'plugin.autoUpdatePlugin': boolean;
     /** 是否不检测插件版本 */

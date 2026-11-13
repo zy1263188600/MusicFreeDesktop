@@ -380,7 +380,14 @@
             "case_sensitive_label": "Case-sensitive search in playlist",
             "case_sensitive_desc": "Enable case-sensitive search",
             "case_insensitive": "Case-insensitive",
-            "case_sensitive": "Case-sensitive"
+            "case_sensitive": "Case-sensitive",
+            "cache_enabled_label": "Playback cache",
+            "cache_enabled_desc": "Cache while playing; downloads and similarity checks reuse the same bytes with no extra traffic",
+            "cache_limit_label": "Cache limit",
+            "cache_limit_desc": "Automatically evict least-recently-used entries above this limit",
+            "cache_size_label": "Cache usage",
+            "cache_clear": "Clear cache",
+            "cache_cleared": "Playback cache cleared"
         },
         "download": {
             "subtitle": "Download Path, Format & Quality",

@@ -22,7 +22,9 @@ import { HttpProxyAgent } from 'http-proxy-agent';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import type { IWorkerMessage, IMainMessage } from '@appTypes/infra/requestForwarder';
 import { safeParse } from '@common/safeSerialize';
-import { TOKEN_PARAM } from './common/constant';
+import { CACHE_KEY_PARAM, TOKEN_PARAM } from './common/constant';
+import { PlayCacheStore } from './common/cacheStore';
+import { handleCachedRequest } from './common/cacheProxy';
 
 const DEFAULT_PORT = 52735;
 const MAX_PORT_RETRIES = 20;
@@ -73,6 +75,9 @@ let server: http.Server | null = null;
 
 /** 访问令牌（由主进程通过 init 消息下发，收到后才启动服务器） */
 let tokenBuffer: Buffer | null = null;
+
+/** 播放缓存存储；主进程未下发 cacheDir 时为 null，缓存请求降级为纯转发 */
+let cacheStore: PlayCacheStore | null = null;
 
 /** 代理 Agent（由主进程通过 IPC 动态更新） */
 let httpAgent: HttpProxyAgent<string> | undefined;
@@ -338,6 +343,7 @@ function startServer(port: number): void {
 
         const url = query.get('url');
         const headers = sanitizeHeaders(safeParse<unknown>(query.get('headers') ?? '', {}));
+        const cacheKey = query.get(CACHE_KEY_PARAM);
 
         if (!url) {
             return respondText(res, 400, 'Bad Request: Missing URL');
@@ -351,6 +357,33 @@ function startServer(port: number): void {
         }
         if (!isForwardableUrl(targetUrl)) {
             return respondText(res, 400, 'Bad Request: Unsupported Protocol');
+        }
+
+        if (cacheKey && cacheStore) {
+            // 缓存路径只转发插件 headers + 浏览器 UA，避免把发往本地代理的
+            // Referer/Origin/Cookie 带给源站（与带 headers 的直连行为不一致）
+            const cacheHeaders: Record<string, string> = { ...headers };
+            const hasUserAgent = Object.keys(cacheHeaders).some(
+                (key) => key.toLowerCase() === 'user-agent',
+            );
+            const browserUserAgent = req.headers['user-agent'];
+            if (!hasUserAgent && browserUserAgent) {
+                cacheHeaders['user-agent'] = browserUserAgent;
+            }
+
+            handleCachedRequest(req, res, targetUrl, cacheHeaders, cacheKey, {
+                store: cacheStore,
+                httpAgent,
+                httpsAgent,
+            }).catch((err) => {
+                console.error('[RequestForwarder Worker] Cache proxy error:', err?.message ?? err);
+                if (!res.headersSent && res.writable) {
+                    respondText(res, 502, 'Bad Gateway');
+                } else if (!res.destroyed) {
+                    res.destroy();
+                }
+            });
+            return;
         }
 
         forwardRequest(res, targetUrl, {
@@ -392,8 +425,26 @@ process.parentPort?.on('message', (e: Electron.MessageEvent) => {
             // token 下发后才开始监听，保证服务器从第一个请求起就处于鉴权状态
             if (!tokenBuffer && data.token) {
                 tokenBuffer = Buffer.from(data.token);
+                if (data.cacheDir) {
+                    cacheStore = new PlayCacheStore(data.cacheDir);
+                    void cacheStore.init().catch((err) => {
+                        console.error(
+                            '[RequestForwarder Worker] Failed to init cache store:',
+                            err?.message ?? err,
+                        );
+                    });
+                }
                 startServer(DEFAULT_PORT);
             }
+            break;
+        }
+        case 'clear-cache': {
+            void cacheStore?.clear().catch((err) => {
+                console.error(
+                    '[RequestForwarder Worker] Failed to clear cache:',
+                    err?.message ?? err,
+                );
+            });
             break;
         }
         case 'shutdown': {

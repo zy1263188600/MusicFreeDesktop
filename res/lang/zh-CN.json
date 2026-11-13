@@ -380,7 +380,14 @@
             "case_sensitive_label": "歌单内搜索区分大小写",
             "case_sensitive_desc": "开启后搜索时区分大小写",
             "case_insensitive": "不区分",
-            "case_sensitive": "区分"
+            "case_sensitive": "区分",
+            "cache_enabled_label": "播放缓存",
+            "cache_enabled_desc": "边播放边缓存，下载和相似检测复用同一份字节，不额外消耗流量",
+            "cache_limit_label": "缓存上限",
+            "cache_limit_desc": "超过上限后按最近使用时间自动清理",
+            "cache_size_label": "缓存占用",
+            "cache_clear": "清空缓存",
+            "cache_cleared": "播放缓存已清空"
         },
         "download": {
             "subtitle": "下载路径、格式与质量",

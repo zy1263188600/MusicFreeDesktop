@@ -3,9 +3,15 @@ import { useTranslation } from 'react-i18next';
 import { SettingsCard } from '../components/SettingsCard';
 import { SettingRow } from '../components/SettingRow';
 import { Select } from '@renderer/mainWindow/components/ui/Select';
+import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
+import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import appConfig from '@infra/appConfig/renderer';
+import requestForwarder from '@infra/requestForwarder/renderer';
+import formatFileSize from '@common/formatFileSize';
+import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import type { IAudioOutputDevice } from '@appTypes/infra/appConfig';
+import type { IPlayCacheInfo } from '@appTypes/infra/requestForwarder';
 
 /**
  * 播放设置
@@ -23,6 +29,9 @@ export function PlaybackSection() {
     const [playError, setPlayError] = useConfigValue('playMusic.playError');
     const [whenDeviceRemoved, setWhenDeviceRemoved] = useConfigValue('playMusic.whenDeviceRemoved');
     const [caseSensitive, setCaseSensitive] = useConfigValue('playMusic.caseSensitiveInSearch');
+    const [cacheEnabled, setCacheEnabled] = useConfigValue('playCache.enabled');
+    const [cacheMaxSizeGB, setCacheMaxSizeGB] = useConfigValue('playCache.maxSizeGB');
+    const [cacheInfo, setCacheInfo] = useState<IPlayCacheInfo | null>(null);
 
     // 音频输出设备列表
     const [outputDevices, setOutputDevices] = useState<IAudioOutputDevice[]>([]);
@@ -74,6 +83,25 @@ export function PlaybackSection() {
         ],
         [outputDevices, t],
     );
+
+    const refreshCacheInfo = useCallback(() => {
+        requestForwarder
+            .getCacheInfo()
+            .then(setCacheInfo)
+            .catch(() => {
+                // 读不到只影响展示
+            });
+    }, []);
+
+    useEffect(() => {
+        refreshCacheInfo();
+    }, [refreshCacheInfo, cacheEnabled]);
+
+    const handleClearCache = useCallback(async () => {
+        const info = await requestForwarder.clearCache();
+        setCacheInfo(info);
+        showToast(t('settings.playback.cache_cleared'));
+    }, [t]);
 
     return (
         <SettingsCard
@@ -176,6 +204,40 @@ export function PlaybackSection() {
                             { value: 'true', label: t('settings.playback.case_sensitive') },
                         ]}
                     />
+                }
+            />
+            <SettingRow
+                label={t('settings.playback.cache_enabled_label')}
+                description={t('settings.playback.cache_enabled_desc')}
+                control={<Toggle checked={cacheEnabled ?? true} onChange={setCacheEnabled} />}
+            />
+            <SettingRow
+                label={t('settings.playback.cache_limit_label')}
+                description={t('settings.playback.cache_limit_desc')}
+                control={
+                    <Select
+                        value={String(cacheMaxSizeGB ?? 2)}
+                        onChange={(val) => setCacheMaxSizeGB(Number(val))}
+                        options={[
+                            { value: '1', label: '1 GB' },
+                            { value: '2', label: '2 GB' },
+                            { value: '5', label: '5 GB' },
+                            { value: '10', label: '10 GB' },
+                        ]}
+                    />
+                }
+            />
+            <SettingRow
+                label={t('settings.playback.cache_size_label')}
+                control={
+                    <div className="p-setting__path-picker">
+                        <div className="p-setting__path-display">
+                            {cacheInfo ? formatFileSize(cacheInfo.sizeBytes) : '--'}
+                        </div>
+                        <Button variant="secondary" size="sm" onClick={handleClearCache}>
+                            {t('settings.playback.cache_clear')}
+                        </Button>
+                    </div>
                 }
             />
         </SettingsCard>

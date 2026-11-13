@@ -9,18 +9,27 @@
  */
 
 import path from 'path';
+import fsp from 'fs/promises';
+import type { Dirent } from 'fs';
 import crypto from 'crypto';
 import { app, ipcMain, utilityProcess } from 'electron';
 import type { IWindowManager } from '@appTypes/main/windowManager';
 import type {
     IMainMessage,
+    IPlayCacheInfo,
     IRequestForwarderInfo,
     IWorkerMessage,
 } from '@appTypes/infra/requestForwarder';
-import { IPC } from './common/constant';
+import appConfig from '@infra/appConfig/main';
+import { CACHE_KEY_PARAM, IPC, PLAY_CACHE_DIR_NAME, TOKEN_PARAM } from './common/constant';
+import { readCacheMetaFiles } from './common/cacheStore';
 
 const MAX_RESTART_COUNT = 5;
 const BACKOFF_BASE_MS = 1000;
+/** 自动清理间隔 */
+const PRUNE_INTERVAL_MS = 10 * 60_000;
+/** 最近访问过的缓存不参与清理，避免删掉正在播放的条目 */
+const PRUNE_ACTIVE_GUARD_MS = 10 * 60_000;
 
 class RequestForwarder {
     private windowManager: IWindowManager | null = null;
@@ -30,7 +39,9 @@ class RequestForwarder {
     private disposed = false;
     private restartCount = 0;
     private restartTimer: ReturnType<typeof setTimeout> | null = null;
+    private pruneTimer: ReturnType<typeof setInterval> | null = null;
     private lastProxyUrl: string | null = null;
+    private cacheDir: string | null = null;
 
     /**
      * 访问令牌：每次应用启动生成一次，worker 重启时沿用，
@@ -51,18 +62,34 @@ class RequestForwarder {
         if (this.isSetup) return;
 
         this.windowManager = windowManager ?? null;
+        this.cacheDir = path.join(app.getPath('userData'), PLAY_CACHE_DIR_NAME);
 
         // 注册 IPC：渲染进程查询连接信息
         ipcMain.handle(IPC.GET_INFO, () => {
             return this.getInfo();
         });
+        ipcMain.handle(IPC.GET_CACHE_INFO, () => this.getCacheInfo());
+        ipcMain.handle(IPC.CLEAR_CACHE, () => this.clearCache());
+
+        const startPrune = () => {
+            if (this.pruneTimer) return;
+            this.pruneTimer = setInterval(() => {
+                void this.pruneCache();
+            }, PRUNE_INTERVAL_MS);
+            // 首次延迟一分钟，等 appConfig 完成初始化
+            setTimeout(() => {
+                void this.pruneCache();
+            }, 60_000);
+        };
 
         // 启动 worker：utilityProcess 需要 app ready 后才能 fork
         if (app.isReady()) {
             this.spawnWorker();
+            startPrune();
         } else {
             app.once('ready', () => {
                 this.spawnWorker();
+                startPrune();
             });
         }
 
@@ -84,6 +111,36 @@ class RequestForwarder {
         return this.port === null ? null : { port: this.port, token: this.token };
     }
 
+    /** 播放缓存目录；未初始化时为 null */
+    public getCacheDir(): string | null {
+        return this.cacheDir;
+    }
+
+    /**
+     * 构建代理 URL（主进程侧）。
+     * 供下载器、指纹等主进程客户端复用；渲染进程使用同名方法。
+     */
+    public buildProxyUrl(url: string, headers?: Record<string, string>, cacheKey?: string): string {
+        if (this.port === null) return url;
+        try {
+            const protocol = new URL(url).protocol;
+            if (protocol !== 'http:' && protocol !== 'https:') return url;
+        } catch {
+            return url;
+        }
+
+        const params = new URLSearchParams();
+        params.set(TOKEN_PARAM, this.token);
+        params.set('url', url);
+        if (headers && Object.keys(headers).length > 0) {
+            params.set('headers', JSON.stringify(headers));
+        }
+        if (cacheKey) {
+            params.set(CACHE_KEY_PARAM, cacheKey);
+        }
+        return `http://127.0.0.1:${this.port}/?${params.toString()}`;
+    }
+
     /** 向 worker 发送代理配置更新 */
     public updateWorkerProxy(proxyUrl: string | null): void {
         this.lastProxyUrl = proxyUrl;
@@ -97,6 +154,10 @@ class RequestForwarder {
         if (this.restartTimer) {
             clearTimeout(this.restartTimer);
             this.restartTimer = null;
+        }
+        if (this.pruneTimer) {
+            clearInterval(this.pruneTimer);
+            this.pruneTimer = null;
         }
 
         if (this.worker) {
@@ -122,6 +183,119 @@ class RequestForwarder {
         this.port = null;
     }
 
+    /** 播放缓存占用信息 */
+    public async getCacheInfo(): Promise<IPlayCacheInfo> {
+        if (!this.cacheDir) {
+            return { path: '', sizeBytes: 0, entries: 0 };
+        }
+        const { sizeBytes, entries } = await this.measureDir(this.cacheDir);
+        return { path: this.cacheDir, sizeBytes, entries };
+    }
+
+    /** 清空播放缓存；正在播放的歌曲会在后续 Range 请求时自然重建 */
+    public async clearCache(): Promise<IPlayCacheInfo> {
+        if (this.cacheDir) {
+            this.postToWorker({ type: 'clear-cache' });
+            try {
+                await fsp.rm(this.cacheDir, { recursive: true, force: true });
+                await fsp.mkdir(this.cacheDir, { recursive: true });
+            } catch {
+                // 删除失败时保持原目录，统计会如实反映
+            }
+        }
+        return this.getCacheInfo();
+    }
+
+    /** 按最近访问时间清理超出上限的缓存条目 */
+    private async pruneCache(): Promise<void> {
+        if (this.disposed || !this.cacheDir) return;
+
+        const maxGb = Number(appConfig.getConfigByKey('playCache.maxSizeGB') ?? 2);
+        const maxBytes = Math.max(0, maxGb) * 1024 * 1024 * 1024;
+        if (!maxBytes) return;
+
+        const metas = await readCacheMetaFiles(this.cacheDir);
+        if (!metas.length) return;
+
+        const entries = await Promise.all(
+            metas.map(async ({ dir, meta }) => ({
+                dir,
+                lastAccess: Number(meta.lastAccess) || 0,
+                sizeBytes: await this.dirSize(dir),
+            })),
+        );
+
+        let total = (await this.measureDir(this.cacheDir)).sizeBytes;
+        if (total <= maxBytes) return;
+
+        entries.sort((a, b) => a.lastAccess - b.lastAccess);
+        const now = Date.now();
+        for (const entry of entries) {
+            if (total <= maxBytes) break;
+            if (now - entry.lastAccess < PRUNE_ACTIVE_GUARD_MS) continue;
+            try {
+                await fsp.rm(entry.dir, { recursive: true, force: true });
+                total -= entry.sizeBytes;
+            } catch {
+                // 正在被占用的条目下次再清理
+            }
+        }
+    }
+
+    private async measureDir(dir: string): Promise<{ sizeBytes: number; entries: number }> {
+        let sizeBytes = 0;
+        let entries = 0;
+        const walk = async (current: string): Promise<void> => {
+            let items: Dirent[];
+            try {
+                items = await fsp.readdir(current, { withFileTypes: true });
+            } catch {
+                return;
+            }
+            for (const item of items) {
+                const fullPath = path.join(current, item.name);
+                if (item.isDirectory()) {
+                    await walk(fullPath);
+                } else if (item.isFile()) {
+                    try {
+                        sizeBytes += (await fsp.stat(fullPath)).size;
+                    } catch {
+                        // 文件可能刚被清理
+                    }
+                    if (item.name === 'meta.json') entries += 1;
+                }
+            }
+        };
+        await walk(dir);
+        return { sizeBytes, entries };
+    }
+
+    private async dirSize(dir: string): Promise<number> {
+        let sizeBytes = 0;
+        const walk = async (current: string): Promise<void> => {
+            let items: Dirent[];
+            try {
+                items = await fsp.readdir(current, { withFileTypes: true });
+            } catch {
+                return;
+            }
+            for (const item of items) {
+                const fullPath = path.join(current, item.name);
+                if (item.isDirectory()) {
+                    await walk(fullPath);
+                } else if (item.isFile()) {
+                    try {
+                        sizeBytes += (await fsp.stat(fullPath)).size;
+                    } catch {
+                        // 文件可能刚被清理
+                    }
+                }
+            }
+        };
+        await walk(dir);
+        return sizeBytes;
+    }
+
     /** fork 子进程运行代理服务器 */
     private spawnWorker(): void {
         if (this.disposed) return;
@@ -138,7 +312,11 @@ class RequestForwarder {
         const worker = this.worker;
         worker.once('spawn', () => {
             if (this.worker === worker) {
-                this.postToWorker({ type: 'init', token: this.token });
+                this.postToWorker({
+                    type: 'init',
+                    token: this.token,
+                    cacheDir: this.cacheDir ?? undefined,
+                });
             }
         });
 

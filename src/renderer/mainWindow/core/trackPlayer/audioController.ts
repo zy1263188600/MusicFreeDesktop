@@ -10,6 +10,8 @@ import Hls from 'hls.js';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import { PlayerState, ErrorReason } from '@common/constant';
 import requestForwarder from '@infra/requestForwarder/renderer';
+import { buildPlayCacheKey } from '@infra/requestForwarder/common/cacheKey';
+import appConfig from '@infra/appConfig/renderer';
 
 // ─── 事件类型 ───
 
@@ -88,7 +90,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         navigator.mediaSession.playbackState = 'none';
     }
 
-    setTrackSource(source: IPlugin.IMediaSourceResult, _musicItem: IMusic.IMusicItem): void {
+    setTrackSource(source: IPlugin.IMediaSourceResult, musicItem: IMusic.IMusicItem): void {
         this.destroyHls();
         this.revokeBlobUrl();
         this.setPlayerState(PlayerState.None);
@@ -122,14 +124,21 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         }
 
         // 带 header 的非 HLS：通过代理服务器
+        const cacheKey =
+            appConfig.getConfigByKey('playCache.enabled') !== false
+                ? buildPlayCacheKey(musicItem.platform, musicItem.id, source.quality)
+                : undefined;
+        const proxyUrl = requestForwarder.buildProxyUrl(url, headers ?? undefined, cacheKey);
+        const needsProxy = !!headers || !!cacheKey;
+
+        // 代理可用：播放、下载、指纹共享同一份块缓存
+        if (needsProxy && proxyUrl !== url) {
+            this.audio.src = proxyUrl;
+            return;
+        }
+
+        // 代理不可用且源站要求 headers：降级到 fetch
         if (headers) {
-            const proxyUrl = requestForwarder.buildProxyUrl(url, headers);
-            if (proxyUrl !== url) {
-                // 代理可用，直接设置代理 URL
-                this.audio.src = proxyUrl;
-                return;
-            }
-            // 代理不可用，降级到 fetch
             fetch(url, { method: 'GET', headers })
                 .then((res) => res.blob())
                 .then((blob) => {

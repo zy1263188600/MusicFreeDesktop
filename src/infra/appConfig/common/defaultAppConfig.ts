@@ -31,6 +31,8 @@ const defaultAppConfig: IAppConfig = {
     'download.concurrency': 5,
     'download.interval': 0,
     'download.intervalJitter': 0,
+    'playCache.enabled': true,
+    'playCache.maxSizeGB': 2,
     'normal.musicListHideColumns': ['duration'],
     'backup.resumeBehavior': 'append',
     'normal.language': 'zh-CN',

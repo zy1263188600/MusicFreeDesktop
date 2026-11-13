@@ -380,7 +380,14 @@
             "case_sensitive_label": "歌單內搜尋區分大小寫",
             "case_sensitive_desc": "開啟後搜尋時區分大小寫",
             "case_insensitive": "不區分",
-            "case_sensitive": "區分"
+            "case_sensitive": "區分",
+            "cache_enabled_label": "播放快取",
+            "cache_enabled_desc": "邊播放邊快取，下載與相似偵測共用同一份位元組，不額外消耗流量",
+            "cache_limit_label": "快取上限",
+            "cache_limit_desc": "超過上限後依最近使用時間自動清理",
+            "cache_size_label": "快取佔用",
+            "cache_clear": "清空快取",
+            "cache_cleared": "播放快取已清空"
         },
         "download": {
             "subtitle": "下載路徑、格式與質量",
