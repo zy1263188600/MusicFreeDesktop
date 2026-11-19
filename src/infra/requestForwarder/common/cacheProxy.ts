@@ -33,6 +33,26 @@ const AUTH_FAILURE_STATUS = new Set([401, 403, 410]);
 /** 同一 cacheKey + 块索引的并发回源去重 */
 const inFlightPieces = new Map<string, Promise<Buffer>>();
 
+/** 按 cacheKey 串行化「探测 + 建条目 + 写第一块」，避免并发请求重复 probe */
+const keyLocks = new Map<string, Promise<void>>();
+
+async function withCacheKeyLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = keyLocks.get(key) ?? Promise.resolve();
+    const run = previous.catch((): undefined => undefined).then(() => task());
+    const tracked = run.then(
+        (): undefined => undefined,
+        (): undefined => undefined,
+    );
+    keyLocks.set(key, tracked);
+    try {
+        return await run;
+    } finally {
+        if (keyLocks.get(key) === tracked) {
+            keyLocks.delete(key);
+        }
+    }
+}
+
 export interface ICacheProxyOptions {
     store: PlayCacheStore;
     httpAgent?: http.Agent;
@@ -271,6 +291,22 @@ function getProbeStart(rangeHeader: string | undefined, pieceSize: number): numb
     return Math.floor(Number(match[1]) / pieceSize) * pieceSize;
 }
 
+/** 当前请求应使用的音源：优先 worker 刷新后的 override */
+function resolveSourceContext(
+    cacheKey: string,
+    targetUrl: URL,
+    headers: Record<string, string>,
+    options: ICacheProxyOptions,
+): { url: URL; headers: Record<string, string> } {
+    const override = options.getSourceOverride?.(cacheKey);
+    if (!override?.url) return { url: targetUrl, headers };
+    try {
+        return { url: new URL(override.url), headers: override.headers ?? headers };
+    } catch {
+        return { url: targetUrl, headers };
+    }
+}
+
 async function writeChunk(res: http.ServerResponse, chunk: Buffer): Promise<void> {
     if (res.destroyed || res.writableEnded) {
         throw new Error('client closed');
@@ -473,36 +509,55 @@ export async function handleCachedRequest(
 ): Promise<void> {
     const store = options.store;
 
-    // 音源刷新成功后，worker 会把新 URL 存在内存里；后续 Range 请求优先使用它
-    const override = options.getSourceOverride?.(cacheKey);
-    let sourceUrl = targetUrl;
-    if (override?.url) {
-        try {
-            sourceUrl = new URL(override.url);
-        } catch {
-            sourceUrl = targetUrl;
-        }
-    }
-    const sourceHeaders = override?.headers ?? headers;
+    const resolveSource = () => resolveSourceContext(cacheKey, targetUrl, headers, options);
 
     let entry = await store.get(cacheKey);
 
     if (!entry) {
         const probeStart = getProbeStart(clientReq.headers.range, store.getPieceSize());
-        const probe = await probeUpstream(sourceUrl, sourceHeaders, probeStart, options, cacheKey);
-        if (probe.kind === 'passthrough') {
-            await pipeToClient(probe.response, clientRes);
+        const ensured = await withCacheKeyLock(cacheKey, async () => {
+            // 等锁期间可能已被前一个请求创建
+            const existing = await store.get(cacheKey);
+            if (existing) {
+                return { kind: 'entry' as const, entry: existing };
+            }
+
+            // 等待期间音源可能已刷新，锁内重新取一次
+            const source = resolveSource();
+            const probe = await probeUpstream(
+                source.url,
+                source.headers,
+                probeStart,
+                options,
+                cacheKey,
+            );
+            if (probe.kind === 'passthrough') {
+                return { kind: 'passthrough' as const, response: probe.response };
+            }
+
+            const created = await store.create(cacheKey, {
+                totalBytes: probe.totalBytes,
+                contentType: probe.contentType,
+                etag: probe.etag,
+                lastModified: probe.lastModified,
+            });
+            await store.writePiece(created, probe.pieceIndex, probe.data);
+            return { kind: 'entry' as const, entry: created };
+        });
+
+        if (ensured.kind === 'passthrough') {
+            await pipeToClient(ensured.response, clientRes);
             return;
         }
-        entry = await store.create(cacheKey, {
-            totalBytes: probe.totalBytes,
-            contentType: probe.contentType,
-            etag: probe.etag,
-            lastModified: probe.lastModified,
-        });
-        await store.writePiece(entry, probe.pieceIndex, probe.data);
+        entry = ensured.entry;
     }
 
+    if (!entry) {
+        throw new Error('cache entry missing after probe');
+    }
+
+    // 后续块使用当前最新的音源（可能刚从 override 刷新）
+    const source = resolveSource();
     store.markAccess(entry);
 
     const total = entry.meta.totalBytes;
@@ -535,7 +590,14 @@ export async function handleCachedRequest(
 
         let data = await store.readPiece(entry, index);
         if (!data) {
-            data = await fetchPieceDedup(entry, index, sourceUrl, sourceHeaders, options, cacheKey);
+            data = await fetchPieceDedup(
+                entry,
+                index,
+                source.url,
+                source.headers,
+                options,
+                cacheKey,
+            );
         }
 
         const pieceStart = store.getPieceStart(entry, index);
