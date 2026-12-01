@@ -14,6 +14,8 @@ export const IPC = {
     CHECK_BINARY: '@infra/audio-fingerprint/check-binary',
     /** invoke: 计算单个文件的指纹（命中磁盘缓存则直接返回） */
     CALCULATE: '@infra/audio-fingerprint/calculate',
+    /** invoke: 批量预检，一次返回全部缓存命中的指纹，未命中的交给 CALCULATE */
+    PREFLIGHT: '@infra/audio-fingerprint/preflight',
     /** invoke: 计算单个文件的 MD5（完全相同模式） */
     FILE_HASH: '@infra/audio-fingerprint/file-hash',
     /** invoke: 指纹缓存整体信息（路径/大小/条目数/标记大小） */

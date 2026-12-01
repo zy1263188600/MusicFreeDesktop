@@ -19,6 +19,14 @@ const mod = {
     calculateFingerprint: (filePath: string): Promise<CalcResult> =>
         ipcRenderer.invoke(IPC.CALCULATE, filePath),
 
+    preflight: (
+        filePaths: string[],
+    ): Promise<{
+        hits: Array<{ path: string; fingerprint: number[]; duration: number }>;
+        misses: string[];
+        errors: Array<{ path: string; message: string }>;
+    }> => ipcRenderer.invoke(IPC.PREFLIGHT, filePaths),
+
     fileHash: (
         filePath: string,
     ): Promise<{ status: 'success'; hash: string } | { status: 'error'; message: string }> =>

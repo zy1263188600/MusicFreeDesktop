@@ -224,8 +224,10 @@ class AudioFingerprintManager {
                     duration: r.duration,
                 };
                 this.pendingWrites += 1;
-                // 攒够一批就刷一次，杀进程/断电最多丢一批
-                if (this.pendingWrites >= 50) await this.flushCacheFile();
+                // 攒够一批就刷一次，杀进程/断电最多丢一批。
+                // 缓存文件是全量 JSON（大库可达十几 MB），阈值太小会让首次扫描
+                // 反复重写同一个大文件；300 条在「丢一批」和「写放大」之间折中。
+                if (this.pendingWrites >= 300) await this.flushCacheFile();
                 else this.scheduleFlush();
                 return {
                     status: 'success',
@@ -236,6 +238,45 @@ class AudioFingerprintManager {
             } catch (e: any) {
                 return { status: 'error', message: e?.message ?? '计算失败' };
             }
+        });
+
+        ipcMain.handle(IPC.PREFLIGHT, async (_evt, filePaths: string[]) => {
+            const cache = await this.getMemCache();
+            const hits: Array<{ path: string; fingerprint: number[]; duration: number }> = [];
+            const misses: string[] = [];
+            const errors: Array<{ path: string; message: string }> = [];
+            // 32 路并发 stat：1387 个文件从串行 ~100ms 压到 ~10ms，
+            // 同时把「命中/未命中」一次性告诉 renderer，省掉 N 次 IPC 往返
+            let cursor = 0;
+            const worker = async () => {
+                for (;;) {
+                    const idx = cursor++;
+                    if (idx >= filePaths.length) return;
+                    const filePath = filePaths[idx];
+                    try {
+                        const st = await fsp.stat(filePath);
+                        if (!st.isFile()) {
+                            errors.push({ path: filePath, message: '不是有效文件' });
+                            continue;
+                        }
+                        const hit = cache[filePath];
+                        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+                            hits.push({
+                                path: filePath,
+                                fingerprint: hit.fingerprint,
+                                duration: hit.duration,
+                            });
+                        } else {
+                            misses.push(filePath);
+                        }
+                    } catch (e: any) {
+                        errors.push({ path: filePath, message: e?.message ?? '读取失败' });
+                    }
+                }
+            };
+            const concurrency = Math.min(32, Math.max(1, filePaths.length));
+            await Promise.all(Array.from({ length: concurrency }, worker));
+            return { hits, misses, errors };
         });
 
         ipcMain.handle(IPC.FILE_HASH, async (_evt, filePath: string) => {

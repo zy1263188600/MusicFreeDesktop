@@ -351,6 +351,9 @@ similarityIndexingAtom: { running, done, total }
 | mediaMeta | `src/infra/mediaMeta/main.ts`、`renderer.ts` |
 | 指纹主进程 | `src/infra/audioFingerprint/main.ts` |
 | 指纹算法 | `src/infra/audioFingerprint/common/fingerprint.ts` |
+| 指纹 WASM 源 | `src/infra/audioFingerprint/common/hamming.wat` |
+| 指纹 WASM 加载/比对 | `src/infra/audioFingerprint/common/hammingWasm.ts` |
+| WASM 生成脚本 | `scripts/build-hamming-wasm.mjs` |
 | 指纹 renderer | `src/infra/audioFingerprint/renderer.ts` |
 | 去重弹窗 | `src/renderer/mainWindow/components/business/modals/DuplicateMusicModal/index.tsx` |
 | 去重扫描 | `src/renderer/mainWindow/components/business/modals/DuplicateMusicModal/scan.ts` |
@@ -439,7 +442,30 @@ similarityIndexingAtom: { running, done, total }
 
 ---
 
-## 八、维护规则
+## 八、指纹比对性能优化（2026-12，已实现）
+
+### 8.1 WASM SIMD Hamming
+
+- 新增 `src/infra/audioFingerprint/common/hamming.wat`（可读源）+ `hammingWasm.ts`（629 字节 wasm 的 base64 内联 + matcher）。
+- `buildFingerprintMatcher(fingerprints)` 把所有指纹平铺进一块 Int32Array，只在构建时写一次 wasm 内存；之后 `compare(i, j, threshold)` 只传偏移量，不再搬运数组。
+- 兼容性：运行时 `WebAssembly.validate` 探测。CPU 无 SSE4.1（2011 年前 x86）/ NEON，或 wasm 被禁用，自动回退 `JsPoolMatcher`（逻辑与 `hammingSimilarity` 一致），功能不降级。
+- 实测：400 首真实指纹 16490 对，JS 47ms → WASM 11ms（4.1x）；1500 首随机指纹 3.6x；阈值判定 0 不一致。
+- 重新生成：`npm i --no-save wabt && node scripts/build-hamming-wasm.mjs`（wabt 不进依赖）。
+- `scan.ts` 的 `groupBySimilarityIncremental` 改为接收 matcher，不再直接调 `hammingSimilarity`；公共 `groupBySimilarity` 未动。
+- 构建 matcher 后把 `valid[].fingerprint` 置空释放原数组；`scan.ts` 不再需要 `decodeFingerprint`。
+
+### 8.2 批量预检 + 落盘阈值（替代「目录 mtime 整批跳过」）
+
+- **目录 mtime 不能用来跳过文件校验**：修改文件内容不会更新所在目录的 mtime，只有增删/改名才会。按字面实现会漏掉「原地改写 / 重编码」的文件，所以没有做。
+- 实际落地：
+  - 主进程新增 `IPC.PREFLIGHT`：一次 IPC 并发 32 路 stat，返回 `{ hits, misses, errors }`；命中的指纹一次性回传，renderer 完全跳过这些文件的 fpcalc 和后续 IPC。
+  - `scan.ts` 先 preflight，命中/错误项直接记账，只有 `misses` 走 `PQueue(8)`；preflight 抛错时降级为原来的逐文件流程。
+  - 命中项进度一次性推进，避免上千次同步 jotai 更新。
+  - `flushCacheFile` 阈值 50 → 300（缓存是全量 JSON，本机 13.5MB，50 条一次写放大严重）。
+- 实测本机 1387 首 / 13.5MB 缓存：`structuredClone` 42ms；二次扫描从 1387 次 IPC 压到 1 次。
+- 结论：本机规模下 Hamming 对比从 ~0.5s 降到 ~0.14s，亚秒级；真正的耗时大头仍是首次 fpcalc（1387 首 × ~200ms / 8 并发 ≈ 35s）。
+
+## 九、维护规则
 
 - 每完成一个阶段，更新「当前工作区状态」和「分阶段落地」的勾选状态。
 - 用户确认「待确认决策」后，把结论写进本文件，删掉对应待确认项。

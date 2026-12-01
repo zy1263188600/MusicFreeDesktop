@@ -11,9 +11,16 @@ type CalcResult =
 
 // ─── Preload Bridge ───
 
+type PreflightResult = {
+    hits: Array<{ path: string; fingerprint: number[]; duration: number }>;
+    misses: string[];
+    errors: Array<{ path: string; message: string }>;
+};
+
 interface IMod {
     checkBinary(): Promise<{ ok: boolean; path: string; error?: string }>;
     calculateFingerprint(filePath: string): Promise<CalcResult>;
+    preflight(filePaths: string[]): Promise<PreflightResult>;
     fileHash(
         filePath: string,
     ): Promise<{ status: 'success'; hash: string } | { status: 'error'; message: string }>;
@@ -44,6 +51,14 @@ class AudioFingerprintRenderer {
 
     public calculateFingerprint(filePath: string) {
         return mod.calculateFingerprint(filePath);
+    }
+
+    /**
+     * 批量预检：一次 IPC 拿回全部缓存命中项，并返回需要计算的路径。
+     * 预先 stat 全部文件，命中项完全跳过 fpcalc 与后续 IPC。
+     */
+    public preflight(filePaths: string[]) {
+        return mod.preflight(filePaths);
     }
 
     public getFileHash(filePath: string) {
