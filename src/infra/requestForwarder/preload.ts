@@ -8,7 +8,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
     IPlayCacheEntryInfo,
+    IPlayCacheFingerprintReady,
     IPlayCacheInfo,
+    IPlayCacheProgress,
     IRequestForwarderInfo,
 } from '@appTypes/infra/requestForwarder';
 import { IPC, CONTEXT_BRIDGE_KEY } from './common/constant';
@@ -41,6 +43,38 @@ const mod = {
 
     /** 清空播放缓存 */
     clearCache: (): Promise<IPlayCacheInfo> => ipcRenderer.invoke(IPC.CLEAR_CACHE),
+
+    /** 通知主进程某首歌开始播放，允许 worker 重新检测（用于失败重试） */
+    notifyPlaybackStarted: (cacheKey: string): void => {
+        ipcRenderer.send(IPC.PLAYBACK_STARTED, cacheKey);
+    },
+
+    /** 回写播放器读到的音频真实时长（插件元数据可能为 null） */
+    updateCacheDuration: (cacheKey: string, duration: number): void => {
+        ipcRenderer.send(IPC.UPDATE_CACHE_DURATION, cacheKey, duration);
+    },
+
+    /** 监听当前歌曲的播放缓存进度 */
+    onCacheProgress: (callback: (payload: IPlayCacheProgress) => void): (() => void) => {
+        const handler = (_event: unknown, payload: IPlayCacheProgress) => {
+            callback(payload);
+        };
+        ipcRenderer.on(IPC.CACHE_PROGRESS, handler);
+        return () => {
+            ipcRenderer.removeListener(IPC.CACHE_PROGRESS, handler);
+        };
+    },
+
+    /** 监听「前 120 秒缓存已齐」事件，用于自动计算音纹并比对本地库 */
+    onFingerprintReady: (callback: (payload: IPlayCacheFingerprintReady) => void): (() => void) => {
+        const handler = (_event: unknown, payload: IPlayCacheFingerprintReady) => {
+            callback(payload);
+        };
+        ipcRenderer.on(IPC.FINGERPRINT_READY, handler);
+        return () => {
+            ipcRenderer.removeListener(IPC.FINGERPRINT_READY, handler);
+        };
+    },
 };
 
 contextBridge.exposeInMainWorld(CONTEXT_BRIDGE_KEY, mod);

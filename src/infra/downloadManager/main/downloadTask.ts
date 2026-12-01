@@ -91,10 +91,12 @@ export class DownloadTask {
             if (appConfig.getConfigByKey('playCache.enabled') !== false) {
                 const proxyHeaders = { ...headers };
                 delete proxyHeaders['Range'];
+                const musicItem = safeParse<IMusic.IMusicItem>(this.task.musicItemRaw ?? '');
                 url = requestForwarder.buildProxyUrl(
                     url,
                     proxyHeaders,
                     buildPlayCacheKey(this.task.platform, this.task.musicId, this.task.quality),
+                    musicItem?.duration,
                 );
             }
 

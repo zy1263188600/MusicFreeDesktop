@@ -3,7 +3,7 @@
  *
  *  容器: fixed 右上角, top: 72px (TopBar 64 + 8)
  *  卡片: min-w 260px, max-w 320px, rounded 20px
- *  变体: info (cyan), warn (amber)
+ *  变体: info (cyan), warn (amber), danger (red)
  * ============================================================ */
 
 .toast-container {
@@ -40,6 +40,16 @@
         background: var(--color-status-warn-bg);
         border-color: var(--color-status-warn-border);
     }
+
+    // Danger
+    &--danger {
+        background: color-mix(
+            in srgb,
+            var(--color-bg-modal) 92%,
+            var(--color-status-danger-fill) 8%
+        );
+        border-color: var(--color-status-danger-border);
+    }
 }
 
 // ── Body ─────────────────────────────────────────────────────
@@ -70,6 +80,10 @@
     .toast--warn & {
         background: rgba(251, 191, 36, 0.2); // amber-400 / 20%
     }
+
+    .toast--danger & {
+        background: color-mix(in srgb, var(--color-status-danger-text) 20%, transparent);
+    }
 }
 
 .toast__icon {
@@ -82,6 +96,10 @@
 
     .toast--warn & {
         color: var(--color-status-warn-text);
+    }
+
+    .toast--danger & {
+        color: var(--color-status-danger-text);
     }
 }
 

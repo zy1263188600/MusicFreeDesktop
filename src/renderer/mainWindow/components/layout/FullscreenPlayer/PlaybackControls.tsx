@@ -21,6 +21,7 @@ import {
     useRepeatMode,
     useProgress,
 } from '@renderer/mainWindow/core/trackPlayer/hooks';
+import { usePlayCachePercent } from '@renderer/mainWindow/core/playCacheProgress/store';
 import { REPEAT_MODE_MAP } from '@renderer/common/repeatModeMap';
 import { ProgressBar } from '../../ui/ProgressBar';
 import { useProgressDrag } from '@renderer/mainWindow/hooks/useProgressDrag';
@@ -28,7 +29,15 @@ import { useProgressDrag } from '@renderer/mainWindow/hooks/useProgressDrag';
 // ─── FullscreenProgressBar — 隔离高频 progressAtom 更新 ───
 
 const FullscreenProgressBar = memo(function FullscreenProgressBar() {
+    const { t } = useTranslation();
     const progress = useProgress();
+    const currentMusic = useCurrentMusic();
+    const cachedPercent = usePlayCachePercent(currentMusic);
+    const cachedPercentText = Math.round(cachedPercent);
+    const cacheTitle =
+        cachedPercentText > 0
+            ? t('playback.cache_progress', { percent: cachedPercentText })
+            : undefined;
     const { displayValue, displayTime, handleChange, handleDragStart, handleDragEnd } =
         useProgressDrag(progress);
 
@@ -37,6 +46,8 @@ const FullscreenProgressBar = memo(function FullscreenProgressBar() {
             <span className="l-fullscreen-player__time">{formatDuration(displayTime)}</span>
             <ProgressBar
                 value={displayValue}
+                buffered={cachedPercent}
+                title={cacheTitle}
                 variant="slim"
                 interactive
                 onChange={handleChange}

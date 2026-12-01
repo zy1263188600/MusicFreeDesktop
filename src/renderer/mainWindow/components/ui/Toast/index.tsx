@@ -2,7 +2,7 @@ import { atom, getDefaultStore } from 'jotai';
 import { useAtomValue } from 'jotai/react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { AlertTriangle, Info, X } from 'lucide-react';
+import { AlertTriangle, CircleAlert, Info, X } from 'lucide-react';
 import { nanoid } from 'nanoid';
 import { cn } from '@common/cn';
 import './index.scss';
@@ -11,7 +11,7 @@ import './index.scss';
 // Types
 // ────────────────────────────────────────────────────────────────────────────
 
-export type ToastType = 'info' | 'warn';
+export type ToastType = 'info' | 'warn' | 'danger';
 
 export interface ToastOptions {
     /** 变体 @default "info" */
@@ -114,7 +114,8 @@ export function showToast(title: string, options?: ToastOptions): void {
 
 function ToastCard({ toast }: { toast: ToastItem }) {
     const { t } = useTranslation();
-    const Icon = toast.type === 'warn' ? AlertTriangle : Info;
+    const Icon =
+        toast.type === 'danger' ? CircleAlert : toast.type === 'warn' ? AlertTriangle : Info;
 
     const handleAction = () => {
         toast.onAction?.();
@@ -178,6 +179,7 @@ function ToastCard({ toast }: { toast: ToastItem }) {
  *          backdrop-blur-xl(40px)
  *   Info: bg status-info-bg, border status-info-border
  *   Warn: bg status-warn-bg, border status-warn-border
+ *   Danger: bg modal + danger fill, border status-danger-border
  *   图标: 28×28 圆形, bg *-text/20
  *   标题: 13px, color text-primary, font-medium
  *   描述: 12px, color text-muted

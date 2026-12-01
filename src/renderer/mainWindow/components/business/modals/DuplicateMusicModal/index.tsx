@@ -21,6 +21,7 @@ import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import localMusic from '@infra/localMusic/renderer';
 import audioFingerprint from '@infra/audioFingerprint/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
+import similarity from '@renderer/mainWindow/core/similarity';
 import formatDuration from '@common/formatDuration';
 import formatFileSize from '@common/formatFileSize';
 import { RequestStatus } from '@common/constant';
@@ -218,6 +219,8 @@ export default function DuplicateMusicModal({ close }: DuplicateMusicModalProps)
         setManualMarks(marks);
         try {
             await audioFingerprint.saveMarks(marks);
+            // 已有的播放相似结果即时从红变黄（或反过来），无需重新计算音纹
+            void similarity.refreshMarkedVersions();
         } catch {
             // 写失败下次重进恢复旧值
         }

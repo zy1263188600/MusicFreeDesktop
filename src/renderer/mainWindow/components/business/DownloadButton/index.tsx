@@ -8,6 +8,8 @@ import downloadManager, {
     useMusicDownloadTask,
 } from '@infra/downloadManager/renderer';
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
+import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
+import { getSimilarityState } from '@renderer/mainWindow/core/similarity/store';
 import './index.scss';
 
 /** DownloadButton 尺寸预设 */
@@ -69,6 +71,21 @@ export function DownloadButton({
                 if (isError) {
                     await downloadManager.retryByMusicItem(musicItem);
                 } else {
+                    // 播放时已自动比对过本地库：命中相似/版本歌曲先提示，用户确认后再下载
+                    const similarity = getSimilarityState(musicItem);
+                    if (
+                        similarity?.status === 'done' &&
+                        similarity.verdict !== 'clean' &&
+                        similarity.matches.length > 0
+                    ) {
+                        showModal('SimilarMusicModal', {
+                            musicItem,
+                            onConfirmDownload: async () => {
+                                await downloadManager.addTask({ musicItem });
+                            },
+                        });
+                        return;
+                    }
                     await downloadManager.addTask({ musicItem });
                 }
             } catch (e) {

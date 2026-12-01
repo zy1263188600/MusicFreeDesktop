@@ -13,6 +13,10 @@ import formatFileSize from '@common/formatFileSize';
 import requestForwarder from '@infra/requestForwarder/renderer';
 import musicSheet from '@infra/musicSheet/renderer';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
+import {
+    clearPlayCacheProgress,
+    clearPlayCacheProgressFor,
+} from '@renderer/mainWindow/core/playCacheProgress/store';
 import type { IPlayCacheEntryInfo } from '@appTypes/infra/requestForwarder';
 import './index.scss';
 
@@ -156,6 +160,7 @@ export default function CacheModal({ close, onClose }: CacheModalProps) {
                             group.entries.map((entry) => entry.cacheKey),
                         );
                         if (deleted > 0) {
+                            clearPlayCacheProgressFor(group.platform, group.musicId);
                             showToast(t('settings.cache.deleted'));
                             await load();
                         } else {
@@ -178,6 +183,7 @@ export default function CacheModal({ close, onClose }: CacheModalProps) {
             confirmDanger: true,
             onConfirm: async () => {
                 await requestForwarder.clearCache();
+                clearPlayCacheProgress();
                 showToast(t('settings.cache.cleared'));
                 await load();
             },

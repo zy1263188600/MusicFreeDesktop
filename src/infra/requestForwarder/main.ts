@@ -23,7 +23,13 @@ import type {
     IWorkerMessage,
 } from '@appTypes/infra/requestForwarder';
 import appConfig from '@infra/appConfig/main';
-import { CACHE_KEY_PARAM, IPC, PLAY_CACHE_DIR_NAME, TOKEN_PARAM } from './common/constant';
+import {
+    CACHE_KEY_PARAM,
+    DURATION_PARAM,
+    IPC,
+    PLAY_CACHE_DIR_NAME,
+    TOKEN_PARAM,
+} from './common/constant';
 import { parsePlayCacheKey } from './common/cacheKey';
 import { readCacheMetaFiles } from './common/cacheStore';
 
@@ -83,6 +89,22 @@ class RequestForwarder {
             this.deleteCacheEntries(cacheKeys),
         );
         ipcMain.handle(IPC.CLEAR_CACHE, () => this.clearCache());
+        ipcMain.on(IPC.PLAYBACK_STARTED, (_evt, cacheKey: unknown) => {
+            if (typeof cacheKey === 'string' && cacheKey) {
+                this.postToWorker({ type: 'playback-started', cacheKey });
+            }
+        });
+        ipcMain.on(IPC.UPDATE_CACHE_DURATION, (_evt, cacheKey: unknown, duration: unknown) => {
+            if (
+                typeof cacheKey === 'string' &&
+                cacheKey &&
+                typeof duration === 'number' &&
+                Number.isFinite(duration) &&
+                duration > 0
+            ) {
+                this.postToWorker({ type: 'update-duration', cacheKey, duration });
+            }
+        });
 
         const startPrune = () => {
             if (this.pruneTimer) return;
@@ -146,8 +168,14 @@ class RequestForwarder {
     /**
      * 构建代理 URL（主进程侧）。
      * 供下载器、指纹等主进程客户端复用；渲染进程使用同名方法。
+     * duration 会写入缓存 meta，供 worker 计算前 120 秒音纹前缀。
      */
-    public buildProxyUrl(url: string, headers?: Record<string, string>, cacheKey?: string): string {
+    public buildProxyUrl(
+        url: string,
+        headers?: Record<string, string>,
+        cacheKey?: string,
+        duration?: number,
+    ): string {
         if (this.port === null) return url;
         try {
             const protocol = new URL(url).protocol;
@@ -164,6 +192,9 @@ class RequestForwarder {
         }
         if (cacheKey) {
             params.set(CACHE_KEY_PARAM, cacheKey);
+        }
+        if (duration && Number.isFinite(duration) && duration > 0) {
+            params.set(DURATION_PARAM, String(duration));
         }
         return `http://127.0.0.1:${this.port}/?${params.toString()}`;
     }
@@ -507,6 +538,16 @@ class RequestForwarder {
                 }
                 case 'delete-cache-result': {
                     this.pendingCacheDeletes.get(message.requestId)?.(message.deleted);
+                    break;
+                }
+                case 'fingerprint-ready': {
+                    // 前 120 秒缓存已齐：交给渲染进程计算音纹并比对本地库
+                    this.windowManager?.broadcast(IPC.FINGERPRINT_READY, message.payload);
+                    break;
+                }
+                case 'cache-progress': {
+                    // 进度条第二层：当前歌曲已缓存字节 / 总字节
+                    this.windowManager?.broadcast(IPC.CACHE_PROGRESS, message.payload);
                     break;
                 }
             }

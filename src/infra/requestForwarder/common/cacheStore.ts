@@ -16,6 +16,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import fsp from 'fs/promises';
+import type { FileHandle } from 'fs/promises';
 import path from 'path';
 
 export const PLAY_CACHE_VERSION = 1;
@@ -34,6 +35,8 @@ export interface IPlayCacheMeta {
     etag?: string;
     lastModified?: string;
     pieceSize: number;
+    /** 歌曲元数据时长（秒）；旧版本缓存条目可能没有 */
+    duration?: number;
     /** 已完整落盘的块索引 */
     received: number[];
     complete: boolean;
@@ -55,6 +58,8 @@ export interface ICreateCacheEntryOptions {
     contentType: string;
     etag?: string;
     lastModified?: string;
+    /** 歌曲元数据时长（秒） */
+    duration?: number;
 }
 
 function hashKey(key: string): string {
@@ -148,6 +153,7 @@ export class PlayCacheStore {
             etag: options.etag,
             lastModified: options.lastModified,
             pieceSize: this.pieceSize,
+            duration: options.duration && options.duration > 0 ? options.duration : undefined,
             received: [],
             complete: false,
             createdAt: now,
@@ -192,6 +198,96 @@ export class PlayCacheStore {
         });
     }
 
+    /** 补写歌曲时长（旧条目 / 首次请求未带 duration） */
+    async setDuration(entry: IPlayCacheEntry, duration: number | undefined): Promise<void> {
+        if (!duration || !Number.isFinite(duration) || duration <= 0) return;
+        if (entry.meta.duration === duration) return;
+        entry.meta.duration = duration;
+        try {
+            await this.saveMeta(entry);
+        } catch {
+            // 只影响后续音纹检测，写失败不阻塞播放
+        }
+    }
+
+    /**
+     * 计算「前 N 秒音频」需要的块范围。
+     * - 有时长：按字节比例 + 6% VBR 余量 + 1 个整块，保证覆盖完整 N 秒
+     * - 无时长：只有整曲缓存完整时才可用
+     * - m4a/mp4 的 moov 可能在文件尾，前缀文件无法解码，只接受整曲
+     */
+    getPrefixCoverage(
+        entry: IPlayCacheEntry,
+        seconds = 120,
+    ): { endIndex: number; prefixBytes: number } | null {
+        const { totalBytes, pieceSize, duration } = entry.meta;
+        if (!totalBytes || totalBytes <= 0 || !pieceSize) return null;
+
+        const isMp4Container = /(mp4|m4a)/i.test(entry.meta.contentType ?? '');
+        if (isMp4Container && !entry.meta.complete) return null;
+
+        let prefixBytes: number;
+        if (isMp4Container || !duration || !Number.isFinite(duration) || duration <= 0) {
+            // mp4/m4a 必须整曲（moov 可能在尾部）；没有时长时也只能等整曲
+            if (!entry.meta.complete) return null;
+            prefixBytes = totalBytes;
+        } else {
+            const coveredSeconds = Math.min(seconds, duration);
+            const estimated = (totalBytes * coveredSeconds) / duration;
+            prefixBytes = Math.min(totalBytes, Math.ceil(estimated * 1.06) + pieceSize);
+        }
+
+        const endIndex = Math.min(
+            this.getPieceCount(entry) - 1,
+            Math.max(0, Math.ceil(prefixBytes / pieceSize) - 1),
+        );
+        return {
+            endIndex,
+            prefixBytes: Math.min(totalBytes, (endIndex + 1) * pieceSize),
+        };
+    }
+
+    /**
+     * 把 0..endIndex 的块按顺序拼成文件，供 fpcalc 读取。
+     * 任一块缺失/损坏都返回 false，调用方等后续写块后重试。
+     */
+    async writePrefixFile(
+        entry: IPlayCacheEntry,
+        endIndex: number,
+        outputPath: string,
+    ): Promise<boolean> {
+        const tempPath = `${outputPath}.${process.pid}.${Date.now()}.tmp`;
+        let handle: FileHandle | null = null;
+        try {
+            await fsp.mkdir(path.dirname(outputPath), { recursive: true });
+            handle = await fsp.open(tempPath, 'w');
+            for (let index = 0; index <= endIndex; index++) {
+                const data = await this.readPiece(entry, index);
+                if (!data) {
+                    await handle.close();
+                    handle = null;
+                    await fsp.rm(tempPath, { force: true });
+                    return false;
+                }
+                let written = 0;
+                while (written < data.length) {
+                    const result = await handle.write(data, written, data.length - written);
+                    if (!result.bytesWritten) throw new Error('play-cache: prefix write failed');
+                    written += result.bytesWritten;
+                }
+            }
+            await handle.close();
+            handle = null;
+            await fsp.rm(outputPath, { force: true });
+            await fsp.rename(tempPath, outputPath);
+            return true;
+        } catch {
+            if (handle) await handle.close().catch(() => {});
+            await fsp.rm(tempPath, { force: true }).catch(() => {});
+            return false;
+        }
+    }
+
     /** 块总数 */
     getPieceCount(entry: IPlayCacheEntry | IPlayCacheMeta): number {
         const meta = 'meta' in entry ? entry.meta : entry;
@@ -217,6 +313,16 @@ export class PlayCacheStore {
 
     hasPiece(entry: IPlayCacheEntry, index: number): boolean {
         return entry.received.has(index);
+    }
+
+    /** 已落盘字节数（按块实际长度累加，最后一块可能不满） */
+    getReceivedBytes(entry: IPlayCacheEntry): number {
+        let bytes = 0;
+        for (const index of entry.received) {
+            if (index < 0 || index >= this.getPieceCount(entry)) continue;
+            bytes += this.getPieceLength(entry, index);
+        }
+        return bytes;
     }
 
     /** 区间 [start, end]（字节，含）覆盖的块索引范围 */

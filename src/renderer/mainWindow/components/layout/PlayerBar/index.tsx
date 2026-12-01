@@ -12,6 +12,7 @@ import appConfig from '@infra/appConfig/renderer';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { FavoriteButton } from '../../business/FavoriteButton';
 import { DownloadButton } from '../../business/DownloadButton';
+import { SimilarityBadge } from '../../business/SimilarityBadge';
 import {
     useCurrentMusic,
     usePlayerState,
@@ -104,6 +105,7 @@ export default function PlayerBar() {
                                 <div className="l-player-bar__actions">
                                     <FavoriteButton musicItem={currentMusic} size="sm" />
                                     <DownloadButton musicItem={currentMusic} size="sm" />
+                                    <SimilarityBadge musicItem={currentMusic} />
                                     <div className="l-player-bar__divider" />
                                     <TimeDisplay />
                                 </div>
