@@ -407,6 +407,7 @@
             "cache_limit_label": "快取上限",
             "cache_limit_desc": "超過上限後依最近使用時間自動清理",
             "cache_size_label": "快取佔用",
+            "cache_view": "檢視歌曲快取",
             "cache_clear": "清空快取",
             "cache_cleared": "播放快取已清空"
         },

@@ -10,6 +10,7 @@ import appConfig from '@infra/appConfig/renderer';
 import requestForwarder from '@infra/requestForwarder/renderer';
 import formatFileSize from '@common/formatFileSize';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
+import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 import type { IAudioOutputDevice } from '@appTypes/infra/appConfig';
 import type { IPlayCacheInfo } from '@appTypes/infra/requestForwarder';
 
@@ -102,6 +103,10 @@ export function PlaybackSection() {
         setCacheInfo(info);
         showToast(t('settings.playback.cache_cleared'));
     }, [t]);
+
+    const handleOpenCacheModal = useCallback(() => {
+        showModal('CacheModal', { onClose: refreshCacheInfo });
+    }, [refreshCacheInfo]);
 
     return (
         <SettingsCard
@@ -234,6 +239,9 @@ export function PlaybackSection() {
                         <div className="p-setting__path-display">
                             {cacheInfo ? formatFileSize(cacheInfo.sizeBytes) : '--'}
                         </div>
+                        <Button variant="secondary" size="sm" onClick={handleOpenCacheModal}>
+                            {t('settings.playback.cache_view')}
+                        </Button>
                         <Button variant="secondary" size="sm" onClick={handleClearCache}>
                             {t('settings.playback.cache_clear')}
                         </Button>

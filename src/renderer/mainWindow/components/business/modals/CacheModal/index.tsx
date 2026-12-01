@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw, Trash2 } from 'lucide-react';
-import { SongTable } from '@renderer/mainWindow/components/business/SongTable';
-import type { RowInteractionDetail } from '@renderer/mainWindow/components/business/SongTable';
-import { SettingsCard } from '../components/SettingsCard';
+import Modal from '@renderer/mainWindow/components/ui/Modal';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { StatusPlaceholder } from '@renderer/mainWindow/components/ui/StatusPlaceholder';
+import { SongTable } from '@renderer/mainWindow/components/business/SongTable';
+import type { RowInteractionDetail } from '@renderer/mainWindow/components/business/SongTable';
 import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import { RequestStatus } from '@common/constant';
@@ -14,6 +14,7 @@ import requestForwarder from '@infra/requestForwarder/renderer';
 import musicSheet from '@infra/musicSheet/renderer';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import type { IPlayCacheEntryInfo } from '@appTypes/infra/requestForwarder';
+import './index.scss';
 
 interface CacheGroup {
     platform: string;
@@ -29,6 +30,12 @@ type CacheRow = IMusic.IMusicItemBase & {
     __cache: CacheGroup;
     __playable: boolean;
 };
+
+export interface CacheModalProps {
+    close: () => void;
+    /** 关闭后通知调用方刷新占用等外部状态 */
+    onClose?: () => void;
+}
 
 const QUALITY_KEYS = new Set(['low', 'standard', 'high', 'super']);
 
@@ -63,17 +70,22 @@ function groupEntries(entries: IPlayCacheEntryInfo[]): CacheGroup[] {
 }
 
 /**
- * 歌曲缓存管理
+ * 歌曲缓存弹窗
  *
- * 列出播放缓存条目，支持单首删除、清空全部和刷新。
+ * 从播放设置的「查看歌曲缓存」打开；列出缓存条目，支持单首删除、清空全部和刷新。
  * 同一首歌的多个音质缓存合并为一行，删除时一并移除。
  */
-export function CacheSection() {
+export default function CacheModal({ close, onClose }: CacheModalProps) {
     const { t } = useTranslation();
     const [status, setStatus] = useState<RequestStatus>(RequestStatus.Pending);
     const [rows, setRows] = useState<CacheRow[]>([]);
     const [totalBytes, setTotalBytes] = useState(0);
     const [tableScrollEl, setTableScrollEl] = useState<HTMLDivElement | null>(null);
+
+    const handleClose = useCallback(() => {
+        onClose?.();
+        close();
+    }, [close, onClose]);
 
     const load = useCallback(async () => {
         setStatus(RequestStatus.Pending);
@@ -187,13 +199,13 @@ export function CacheSection() {
             ].join(' / ');
 
             return (
-                <div className="p-setting__cache-status" onClick={(e) => e.stopPropagation()}>
-                    <div className="p-setting__cache-status-text">
-                        <span className="p-setting__cache-size">
+                <div className="cache-modal__status" onClick={(e) => e.stopPropagation()}>
+                    <div className="cache-modal__status-text">
+                        <span className="cache-modal__size">
                             {formatFileSize(group.receivedBytes)}
                         </span>
                         <span
-                            className="p-setting__cache-sub"
+                            className="cache-modal__sub"
                             title={`${formatFileSize(group.receivedBytes)} / ${formatFileSize(group.totalBytes)}`}
                         >
                             {qualities}
@@ -218,28 +230,35 @@ export function CacheSection() {
     );
 
     return (
-        <SettingsCard
+        <Modal
+            open
+            onClose={handleClose}
             title={t('settings.section_name.cache')}
             subtitle={t('settings.cache.subtitle')}
-            action={
-                <div className="p-setting__cache-actions">
-                    <span className="p-setting__cache-total">
-                        {t('settings.cache.total', { size: formatFileSize(totalBytes) })}
-                    </span>
-                    <Button
-                        variant="secondary"
-                        size="sm"
-                        icon={<RefreshCw width={14} height={14} />}
-                        onClick={() => void load()}
-                    >
-                        {t('settings.cache.refresh')}
-                    </Button>
-                    <Button variant="secondary" size="sm" danger onClick={handleClearAll}>
+            size="lg"
+            footer={
+                <>
+                    <Button variant="secondary" danger onClick={handleClearAll}>
                         {t('settings.cache.clear_all')}
                     </Button>
-                </div>
+                    <Button onClick={handleClose}>{t('common.close')}</Button>
+                </>
             }
         >
+            <div className="cache-modal__toolbar">
+                <span className="cache-modal__total">
+                    {t('settings.cache.total', { size: formatFileSize(totalBytes) })}
+                </span>
+                <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={<RefreshCw width={14} height={14} />}
+                    onClick={() => void load()}
+                >
+                    {t('settings.cache.refresh')}
+                </Button>
+            </div>
+
             {status === RequestStatus.Pending && <StatusPlaceholder status={status} />}
 
             {status === RequestStatus.Error && (
@@ -256,7 +275,7 @@ export function CacheSection() {
             )}
 
             {status === RequestStatus.Done && rows.length > 0 && (
-                <div ref={setTableScrollEl} className="p-setting__cache-table">
+                <div ref={setTableScrollEl} className="cache-modal__table">
                     {tableScrollEl && (
                         <SongTable
                             data={rows}
@@ -264,7 +283,7 @@ export function CacheSection() {
                             statusColumn={statusColumn}
                             statusColumnHeader={t('settings.cache.size_column')}
                             statusColumnWidth={190}
-                            hideColumns={['index', 'album', 'platform']}
+                            hideColumns={['index', 'album', 'platform', 'duration']}
                             showActiveIndicator={false}
                             enableSort
                             scrollParent={tableScrollEl}
@@ -273,6 +292,6 @@ export function CacheSection() {
                     )}
                 </div>
             )}
-        </SettingsCard>
+        </Modal>
     );
 }

@@ -407,6 +407,7 @@
             "cache_limit_label": "缓存上限",
             "cache_limit_desc": "超过上限后按最近使用时间自动清理",
             "cache_size_label": "缓存占用",
+            "cache_view": "查看歌曲缓存",
             "cache_clear": "清空缓存",
             "cache_cleared": "播放缓存已清空"
         },

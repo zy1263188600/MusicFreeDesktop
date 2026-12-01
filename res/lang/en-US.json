@@ -407,6 +407,7 @@
             "cache_limit_label": "Cache limit",
             "cache_limit_desc": "Automatically evict least-recently-used entries above this limit",
             "cache_size_label": "Cache usage",
+            "cache_view": "View song cache",
             "cache_clear": "Clear cache",
             "cache_cleared": "Playback cache cleared"
         },
