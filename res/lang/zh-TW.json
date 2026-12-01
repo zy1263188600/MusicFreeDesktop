@@ -310,7 +310,8 @@
             "general": "一般",
             "playback": "播放",
             "shortcut": "快捷鍵",
-            "deduplicate": "歌曲去重"
+            "deduplicate": "歌曲去重",
+            "cache": "歌曲快取"
         },
         "deduplicate": {
             "subtitle": "管理歌曲指紋快取，用於本地音樂去重",
@@ -320,6 +321,26 @@
             "size_label": "快取大小",
             "clear": "清除快取",
             "cleared": "快取已清除"
+        },
+        "cache": {
+            "subtitle": "檢視並管理線上播放快取，下載與音紋偵測共用同一份資料",
+            "total": "共 {{size}}",
+            "refresh": "重新整理",
+            "clear_all": "清空全部",
+            "size_column": "快取大小",
+            "delete": "刪除快取",
+            "delete_title": "刪除歌曲快取",
+            "delete_message": "確定要刪除「{{title}}」的快取嗎？",
+            "delete_failed": "刪除快取失敗",
+            "deleted": "快取已刪除",
+            "clear_title": "清空全部歌曲快取",
+            "clear_message": "確定要清空全部播放快取嗎？",
+            "clear_desc": "正在播放的歌曲會在後續請求時重新快取",
+            "cleared": "播放快取已清空",
+            "empty_title": "暫無歌曲快取",
+            "empty_desc": "播放或下載線上歌曲後，快取會顯示在這裡",
+            "unknown_song": "未知歌曲",
+            "partial": "部分快取"
         },
         "general": {
             "subtitle": "啟動、語言與基礎行為",

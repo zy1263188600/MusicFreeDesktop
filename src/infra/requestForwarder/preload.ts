@@ -6,7 +6,11 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { IPlayCacheInfo, IRequestForwarderInfo } from '@appTypes/infra/requestForwarder';
+import type {
+    IPlayCacheEntryInfo,
+    IPlayCacheInfo,
+    IRequestForwarderInfo,
+} from '@appTypes/infra/requestForwarder';
 import { IPC, CONTEXT_BRIDGE_KEY } from './common/constant';
 
 const mod = {
@@ -26,6 +30,14 @@ const mod = {
 
     /** 播放缓存占用信息 */
     getCacheInfo: (): Promise<IPlayCacheInfo> => ipcRenderer.invoke(IPC.GET_CACHE_INFO),
+
+    /** 播放缓存条目列表 */
+    getCacheEntries: (): Promise<IPlayCacheEntryInfo[]> =>
+        ipcRenderer.invoke(IPC.GET_CACHE_ENTRIES),
+
+    /** 删除指定缓存 key，返回实际删除数 */
+    deleteCacheEntries: (cacheKeys: string[]): Promise<number> =>
+        ipcRenderer.invoke(IPC.DELETE_CACHE_ENTRIES, cacheKeys),
 
     /** 清空播放缓存 */
     clearCache: (): Promise<IPlayCacheInfo> => ipcRenderer.invoke(IPC.CLEAR_CACHE),

@@ -22,6 +22,24 @@ export interface IPlayCacheInfo {
     entries: number;
 }
 
+/** 单条播放缓存（设置页缓存管理用） */
+export interface IPlayCacheEntryInfo {
+    /** 完整缓存 key：platform + id + quality */
+    cacheKey: string;
+    platform: string;
+    musicId: string;
+    quality: string;
+    /** 音频总字节数 */
+    totalBytes: number;
+    /** 已缓存字节数 */
+    receivedBytes: number;
+    /** 是否所有块都已缓存 */
+    complete: boolean;
+    createdAt: number;
+    lastAccess: number;
+    contentType: string;
+}
+
 /** 主进程重新获取到的音源 */
 export interface ISourceRefreshResult {
     url: string;
@@ -33,7 +51,8 @@ export interface ISourceRefreshResult {
 export type IWorkerMessage =
     | { type: 'ready'; port: number }
     | { type: 'error'; error: string }
-    | { type: 'refresh-source'; requestId: string; cacheKey: string };
+    | { type: 'refresh-source'; requestId: string; cacheKey: string }
+    | { type: 'delete-cache-result'; requestId: string; deleted: number };
 
 /** Main → Worker 消息 */
 export type IMainMessage =
@@ -46,4 +65,5 @@ export type IMainMessage =
           source?: ISourceRefreshResult;
           error?: string;
       }
+    | { type: 'delete-cache'; requestId: string; cacheKeys: string[] }
     | { type: 'update-proxy'; proxyUrl: string | null };

@@ -310,7 +310,8 @@
             "general": "General",
             "playback": "Playback",
             "shortcut": "Shortcuts",
-            "deduplicate": "Song Deduplication"
+            "deduplicate": "Song Deduplication",
+            "cache": "Song Cache"
         },
         "deduplicate": {
             "subtitle": "Manage the audio fingerprint cache used for local music deduplication",
@@ -320,6 +321,26 @@
             "size_label": "Cache size",
             "clear": "Clear cache",
             "cleared": "Cache cleared"
+        },
+        "cache": {
+            "subtitle": "View and manage online playback cache; downloads and fingerprint checks reuse the same data",
+            "total": "{{size}} total",
+            "refresh": "Refresh",
+            "clear_all": "Clear all",
+            "size_column": "Cache size",
+            "delete": "Delete cache",
+            "delete_title": "Delete song cache",
+            "delete_message": "Delete the cache for \"{{title}}\"?",
+            "delete_failed": "Failed to delete cache",
+            "deleted": "Cache deleted",
+            "clear_title": "Clear all song cache",
+            "clear_message": "Clear all playback cache?",
+            "clear_desc": "Songs currently playing will be re-cached on later requests",
+            "cleared": "Playback cache cleared",
+            "empty_title": "No cached songs",
+            "empty_desc": "Play or download online songs to see cache here",
+            "unknown_song": "Unknown song",
+            "partial": "Partial"
         },
         "general": {
             "subtitle": "Startup, Language & Basic Behavior",

@@ -10,6 +10,7 @@ import {
     Keyboard,
     Wifi,
     DatabaseBackup,
+    HardDrive,
     Info,
 } from 'lucide-react';
 import { TabBar, type TabItem } from '@renderer/mainWindow/components/ui/TabBar';
@@ -22,6 +23,7 @@ import { PluginSection } from './sections/PluginSection';
 import { ShortcutSection } from './sections/ShortcutSection';
 import { NetworkSection } from './sections/NetworkSection';
 import { BackupSection } from './sections/BackupSection';
+import { CacheSection } from './sections/CacheSection';
 import { AboutSection } from './sections/AboutSection';
 import './index.scss';
 
@@ -37,6 +39,7 @@ const SECTION_MAP: Record<string, () => ReactNode> = {
     shortcuts: () => <ShortcutSection />,
     network: () => <NetworkSection />,
     backup: () => <BackupSection />,
+    cache: () => <CacheSection />,
     about: () => <AboutSection />,
 };
 
@@ -98,6 +101,11 @@ export default function SettingPage() {
                 icon: <DatabaseBackup width={16} height={16} />,
             },
             { key: 'about', label: t('common.about'), icon: <Info width={16} height={16} /> },
+            {
+                key: 'cache',
+                label: t('settings.section_name.cache'),
+                icon: <HardDrive width={16} height={16} />,
+            },
         ],
         [t],
     );

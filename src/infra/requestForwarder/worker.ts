@@ -499,6 +499,8 @@ process.parentPort?.on('message', (e: Electron.MessageEvent) => {
             break;
         }
         case 'clear-cache': {
+            sourceOverrides.clear();
+            lastRefreshAt.clear();
             void cacheStore?.clear().catch((err) => {
                 console.error(
                     '[RequestForwarder Worker] Failed to clear cache:',
@@ -513,6 +515,28 @@ process.parentPort?.on('message', (e: Electron.MessageEvent) => {
                 pendingRefresh.delete(data.requestId);
                 resolve(data.source ?? null);
             }
+            break;
+        }
+        case 'delete-cache': {
+            void (async () => {
+                let deleted = 0;
+                for (const key of data.cacheKeys) {
+                    try {
+                        if (!cacheStore) continue;
+                        await cacheStore.delete(key);
+                        sourceOverrides.delete(key);
+                        lastRefreshAt.delete(key);
+                        deleted += 1;
+                    } catch (err: any) {
+                        console.error(
+                            '[RequestForwarder Worker] Failed to delete cache:',
+                            key,
+                            err?.message ?? err,
+                        );
+                    }
+                }
+                postMessage({ type: 'delete-cache-result', requestId: data.requestId, deleted });
+            })();
             break;
         }
         case 'shutdown': {

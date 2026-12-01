@@ -6,13 +6,19 @@
  * 监听连接信息变更事件，worker 重启后自动更新。
  */
 
-import type { IPlayCacheInfo, IRequestForwarderInfo } from '@appTypes/infra/requestForwarder';
+import type {
+    IPlayCacheEntryInfo,
+    IPlayCacheInfo,
+    IRequestForwarderInfo,
+} from '@appTypes/infra/requestForwarder';
 import { CACHE_KEY_PARAM, CONTEXT_BRIDGE_KEY, TOKEN_PARAM } from './common/constant';
 
 interface IMod {
     getInfo(): Promise<IRequestForwarderInfo | null>;
     onInfoChanged(callback: (info: IRequestForwarderInfo | null) => void): () => void;
     getCacheInfo(): Promise<IPlayCacheInfo>;
+    getCacheEntries(): Promise<IPlayCacheEntryInfo[]>;
+    deleteCacheEntries(cacheKeys: string[]): Promise<number>;
     clearCache(): Promise<IPlayCacheInfo>;
 }
 
@@ -108,6 +114,16 @@ class RequestForwarder {
     /** 播放缓存占用信息 */
     getCacheInfo(): Promise<IPlayCacheInfo> {
         return mod.getCacheInfo();
+    }
+
+    /** 播放缓存条目列表 */
+    getCacheEntries(): Promise<IPlayCacheEntryInfo[]> {
+        return mod.getCacheEntries();
+    }
+
+    /** 删除指定缓存 key，返回实际删除数 */
+    deleteCacheEntries(cacheKeys: string[]): Promise<number> {
+        return mod.deleteCacheEntries(cacheKeys);
     }
 
     /** 清空播放缓存 */

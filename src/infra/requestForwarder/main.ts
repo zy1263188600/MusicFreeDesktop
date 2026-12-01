@@ -16,6 +16,7 @@ import { app, ipcMain, utilityProcess } from 'electron';
 import type { IWindowManager } from '@appTypes/main/windowManager';
 import type {
     IMainMessage,
+    IPlayCacheEntryInfo,
     IPlayCacheInfo,
     IRequestForwarderInfo,
     ISourceRefreshResult,
@@ -48,6 +49,8 @@ class RequestForwarder {
     private sourceResolver:
         | ((platform: string, id: string, quality: string) => Promise<ISourceRefreshResult | null>)
         | null = null;
+    /** 等待 worker 返回的缓存删除请求 */
+    private pendingCacheDeletes = new Map<string, (deleted: number) => void>();
 
     /**
      * 访问令牌：每次应用启动生成一次，worker 重启时沿用，
@@ -75,6 +78,10 @@ class RequestForwarder {
             return this.getInfo();
         });
         ipcMain.handle(IPC.GET_CACHE_INFO, () => this.getCacheInfo());
+        ipcMain.handle(IPC.GET_CACHE_ENTRIES, () => this.getCacheEntries());
+        ipcMain.handle(IPC.DELETE_CACHE_ENTRIES, (_evt, cacheKeys: string[]) =>
+            this.deleteCacheEntries(cacheKeys),
+        );
         ipcMain.handle(IPC.CLEAR_CACHE, () => this.clearCache());
 
         const startPrune = () => {
@@ -180,6 +187,9 @@ class RequestForwarder {
             this.pruneTimer = null;
         }
 
+        for (const resolve of this.pendingCacheDeletes.values()) resolve(-1);
+        this.pendingCacheDeletes.clear();
+
         if (this.worker) {
             // 优雅关闭：先发 shutdown 消息
             this.postToWorker({ type: 'shutdown' });
@@ -224,6 +234,94 @@ class RequestForwarder {
             }
         }
         return this.getCacheInfo();
+    }
+
+    /** 列出所有缓存条目（设置页缓存管理用） */
+    public async getCacheEntries(): Promise<IPlayCacheEntryInfo[]> {
+        if (!this.cacheDir) return [];
+
+        const metas = await readCacheMetaFiles(this.cacheDir);
+        const result: IPlayCacheEntryInfo[] = [];
+        for (const { meta } of metas) {
+            const parts = parsePlayCacheKey(meta.key);
+            if (!parts) continue;
+
+            let receivedBytes = 0;
+            for (const index of new Set(meta.received)) {
+                if (!Number.isInteger(index) || index < 0) continue;
+                const start = index * meta.pieceSize;
+                if (start >= meta.totalBytes) continue;
+                receivedBytes += Math.min(meta.pieceSize, meta.totalBytes - start);
+            }
+
+            result.push({
+                cacheKey: meta.key,
+                platform: parts.platform,
+                musicId: parts.id,
+                quality: parts.quality,
+                totalBytes: meta.totalBytes,
+                receivedBytes,
+                complete: !!meta.complete,
+                createdAt: Number(meta.createdAt) || 0,
+                lastAccess: Number(meta.lastAccess) || 0,
+                contentType: meta.contentType || 'application/octet-stream',
+            });
+        }
+
+        result.sort((a, b) => b.lastAccess - a.lastAccess);
+        return result;
+    }
+
+    /** 删除指定缓存 key（可批量）；返回实际删除的条目数 */
+    public async deleteCacheEntries(cacheKeys: string[]): Promise<number> {
+        const keys = [
+            ...new Set(
+                (Array.isArray(cacheKeys) ? cacheKeys : []).filter(
+                    (key) => typeof key === 'string' && key,
+                ),
+            ),
+        ];
+        if (!keys.length || !this.cacheDir) return 0;
+
+        if (!this.worker) {
+            return this.deleteCacheDirectories(keys);
+        }
+
+        const requestId = crypto.randomBytes(8).toString('hex');
+        const deleted = await new Promise<number>((resolve) => {
+            const timer = setTimeout(() => {
+                this.pendingCacheDeletes.delete(requestId);
+                resolve(-1);
+            }, 5000);
+            this.pendingCacheDeletes.set(requestId, (count) => {
+                clearTimeout(timer);
+                this.pendingCacheDeletes.delete(requestId);
+                resolve(count);
+            });
+            this.postToWorker({ type: 'delete-cache', requestId, cacheKeys: keys });
+        });
+
+        if (deleted > 0) return deleted;
+        // worker 未命中/未初始化时直接删目录兜底
+        return this.deleteCacheDirectories(keys);
+    }
+
+    /** worker 不可用时直接按 meta 删除目录 */
+    private async deleteCacheDirectories(cacheKeys: string[]): Promise<number> {
+        if (!this.cacheDir) return 0;
+        const keys = new Set(cacheKeys);
+        const metas = await readCacheMetaFiles(this.cacheDir);
+        let deleted = 0;
+        for (const { dir, meta } of metas) {
+            if (!keys.has(meta.key)) continue;
+            try {
+                await fsp.rm(dir, { recursive: true, force: true });
+                deleted += 1;
+            } catch {
+                // 文件被占用时下次再删
+            }
+        }
+        return deleted;
     }
 
     /** 处理 worker 的音源刷新请求 */
@@ -407,6 +505,10 @@ class RequestForwarder {
                     void this.handleRefreshSource(message.requestId, message.cacheKey);
                     break;
                 }
+                case 'delete-cache-result': {
+                    this.pendingCacheDeletes.get(message.requestId)?.(message.deleted);
+                    break;
+                }
             }
         });
 
@@ -415,6 +517,9 @@ class RequestForwarder {
             console.warn(`[RequestForwarder] Worker exited with code ${code}`);
             this.worker = null;
             this.port = null;
+
+            for (const resolve of this.pendingCacheDeletes.values()) resolve(-1);
+            this.pendingCacheDeletes.clear();
 
             if (!this.disposed) {
                 // 通知渲染进程代理暂不可用，期间降级为直接请求

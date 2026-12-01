@@ -22,6 +22,7 @@ export interface IPlayCacheKeyParts {
 
 /** 从缓存 key 还原歌曲信息；格式不符时返回 null */
 export function parsePlayCacheKey(key: string): IPlayCacheKeyParts | null {
+    if (typeof key !== 'string') return null;
     const parts = key.split(SEPARATOR);
     if (parts.length !== 3) return null;
     return { platform: parts[0], id: parts[1], quality: parts[2] };

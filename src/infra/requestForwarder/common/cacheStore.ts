@@ -350,7 +350,15 @@ export async function readCacheMetaFiles(
         try {
             const raw = await fsp.readFile(path.join(fullDir, META_FILE), 'utf-8');
             const meta = JSON.parse(raw) as IPlayCacheMeta;
-            if (meta?.version === PLAY_CACHE_VERSION && meta.totalBytes > 0) {
+            if (
+                meta?.version === PLAY_CACHE_VERSION &&
+                typeof meta.key === 'string' &&
+                Number.isFinite(meta.totalBytes) &&
+                meta.totalBytes > 0 &&
+                Number.isFinite(meta.pieceSize) &&
+                meta.pieceSize > 0 &&
+                Array.isArray(meta.received)
+            ) {
                 result.push({ dir: fullDir, meta });
             }
         } catch {

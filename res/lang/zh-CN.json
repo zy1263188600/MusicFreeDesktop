@@ -310,7 +310,8 @@
             "general": "常规",
             "playback": "播放",
             "shortcut": "快捷键",
-            "deduplicate": "歌曲去重"
+            "deduplicate": "歌曲去重",
+            "cache": "歌曲缓存"
         },
         "deduplicate": {
             "subtitle": "管理歌曲指纹缓存，用于本地音乐去重",
@@ -320,6 +321,26 @@
             "size_label": "缓存占用",
             "clear": "清空缓存",
             "cleared": "缓存已清空"
+        },
+        "cache": {
+            "subtitle": "查看并管理在线播放缓存，下载与音纹检测复用同一份数据",
+            "total": "共 {{size}}",
+            "refresh": "刷新",
+            "clear_all": "清空全部",
+            "size_column": "缓存大小",
+            "delete": "删除缓存",
+            "delete_title": "删除歌曲缓存",
+            "delete_message": "确定要删除「{{title}}」的缓存吗？",
+            "delete_failed": "删除缓存失败",
+            "deleted": "缓存已删除",
+            "clear_title": "清空全部歌曲缓存",
+            "clear_message": "确定要清空全部播放缓存吗？",
+            "clear_desc": "正在播放的歌曲会在后续请求时重新缓存",
+            "cleared": "播放缓存已清空",
+            "empty_title": "暂无歌曲缓存",
+            "empty_desc": "播放或下载在线歌曲后，缓存会显示在这里",
+            "unknown_song": "未知歌曲",
+            "partial": "部分缓存"
         },
         "general": {
             "subtitle": "启动、语言与基础行为",

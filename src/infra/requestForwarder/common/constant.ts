@@ -3,6 +3,8 @@ export const IPC = {
     GET_INFO: '@infra/request-forwarder/get-info',
     INFO_CHANGED: '@infra/request-forwarder/info-changed',
     GET_CACHE_INFO: '@infra/request-forwarder/get-cache-info',
+    GET_CACHE_ENTRIES: '@infra/request-forwarder/get-cache-entries',
+    DELETE_CACHE_ENTRIES: '@infra/request-forwarder/delete-cache-entries',
     CLEAR_CACHE: '@infra/request-forwarder/clear-cache',
 } as const;
 
