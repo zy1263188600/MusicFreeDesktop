@@ -12,6 +12,11 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
     size?: ButtonSize;
     /** 是否处于加载状态 */
     loading?: boolean;
+    /**
+     * 加载状态下是否仍可点击（仅展示 spinner，不禁用交互）。
+     * 默认 false，即 loading 时禁用按钮，避免重复提交。
+     */
+    loadingClickable?: boolean;
     /** 危险按钮（红色色调，可与任意 variant 组合） */
     danger?: boolean;
     /** 前置图标 */
@@ -32,6 +37,7 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
             variant = 'primary',
             size = 'md',
             loading = false,
+            loadingClickable = false,
             disabled = false,
             danger = false,
             icon,
@@ -41,13 +47,13 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         },
         ref,
     ) => {
-        const isDisabled = disabled || loading;
+        const isDisabled = disabled || (loading && !loadingClickable);
 
         const classNames = cn(
             'btn',
             `btn--${variant}`,
             `btn--${size}`,
-            loading && 'btn--loading',
+            loading && !loadingClickable && 'btn--loading',
             danger && 'btn--danger',
             isDisabled && 'is-disabled',
             className,

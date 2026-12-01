@@ -1,0 +1,28 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        // 原有主进程启动调试配置
+        {
+            "type": "node",
+            "request": "launch",
+            "name": "Electron Main",
+            "runtimeExecutable": "${workspaceFolder}/node_modules/@electron-forge/cli/script/vscode.sh",
+            "windows": {
+                "runtimeExecutable": "${workspaceFolder}/node_modules/@electron-forge/cli/script/vscode.cmd"
+            },
+            "runtimeArgs": [
+                "foo",
+                "bar",
+                "--remote-debugging-port=9222" // 新增：启动时为渲染进程开启远程调试端口
+            ],
+            "sourceMaps": true,
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "sourceMapPathOverrides": {
+                "webpack:///./~/*": "${workspaceFolder}/node_modules/*",
+                "webpack:///./*": "${workspaceFolder}/src/*",
+                "webpack:///*": "*"
+            }
+        }
+    ]
+}
