@@ -20,9 +20,15 @@ import crypto from 'crypto';
 import { pipeline } from 'stream';
 import { HttpProxyAgent } from 'http-proxy-agent';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import type { IWorkerMessage, IMainMessage } from '@appTypes/infra/requestForwarder';
+import type {
+    IWorkerMessage,
+    IMainMessage,
+    ISourceRefreshResult,
+} from '@appTypes/infra/requestForwarder';
 import { safeParse } from '@common/safeSerialize';
-import { TOKEN_PARAM } from './common/constant';
+import { CACHE_KEY_PARAM, TOKEN_PARAM } from './common/constant';
+import { PlayCacheStore } from './common/cacheStore';
+import { handleCachedRequest } from './common/cacheProxy';
 
 const DEFAULT_PORT = 52735;
 const MAX_PORT_RETRIES = 20;
@@ -73,6 +79,9 @@ let server: http.Server | null = null;
 
 /** 访问令牌（由主进程通过 init 消息下发，收到后才启动服务器） */
 let tokenBuffer: Buffer | null = null;
+
+/** 播放缓存存储；主进程未下发 cacheDir 时为 null，缓存请求降级为纯转发 */
+let cacheStore: PlayCacheStore | null = null;
 
 /** 代理 Agent（由主进程通过 IPC 动态更新） */
 let httpAgent: HttpProxyAgent<string> | undefined;
@@ -320,6 +329,58 @@ function postMessage(message: IWorkerMessage): void {
     process.parentPort?.postMessage(message);
 }
 
+// ─── 音源过期刷新 ───
+
+/** 同一首歌刷新后的新音源；后续 Range 请求优先使用 */
+const sourceOverrides = new Map<string, ISourceRefreshResult>();
+/** 同一 key 的刷新去重 */
+const refreshInFlight = new Map<string, Promise<ISourceRefreshResult | null>>();
+/** 等待主进程返回的请求 */
+const pendingRefresh = new Map<string, (source: ISourceRefreshResult | null) => void>();
+/** 每个 key 的刷新冷却，避免插件被连续 Range 请求打爆 */
+const lastRefreshAt = new Map<string, number>();
+
+const REFRESH_COOLDOWN_MS = 30_000;
+const REFRESH_TIMEOUT_MS = 10_000;
+
+/**
+ * 请求主进程用插件重新取源。
+ * 成功返回新 URL/headers；失败或冷却中返回 null，调用方按原错误处理。
+ */
+function refreshSource(cacheKey: string): Promise<ISourceRefreshResult | null> {
+    if (Date.now() - (lastRefreshAt.get(cacheKey) ?? 0) < REFRESH_COOLDOWN_MS) {
+        return Promise.resolve(null);
+    }
+    const existing = refreshInFlight.get(cacheKey);
+    if (existing) return existing;
+
+    const promise = new Promise<ISourceRefreshResult | null>((resolve) => {
+        const requestId = crypto.randomUUID();
+        const timer = setTimeout(() => {
+            pendingRefresh.delete(requestId);
+            resolve(null);
+        }, REFRESH_TIMEOUT_MS);
+        pendingRefresh.set(requestId, (source) => {
+            clearTimeout(timer);
+            resolve(source);
+        });
+        postMessage({ type: 'refresh-source', requestId, cacheKey });
+    })
+        .then((source) => {
+            if (source) sourceOverrides.set(cacheKey, source);
+            return source;
+        })
+        .finally(() => {
+            lastRefreshAt.set(cacheKey, Date.now());
+            if (refreshInFlight.get(cacheKey) === promise) {
+                refreshInFlight.delete(cacheKey);
+            }
+        });
+
+    refreshInFlight.set(cacheKey, promise);
+    return promise;
+}
+
 /** 启动代理服务器 */
 function startServer(port: number): void {
     server = http.createServer((req, res) => {
@@ -338,6 +399,7 @@ function startServer(port: number): void {
 
         const url = query.get('url');
         const headers = sanitizeHeaders(safeParse<unknown>(query.get('headers') ?? '', {}));
+        const cacheKey = query.get(CACHE_KEY_PARAM);
 
         if (!url) {
             return respondText(res, 400, 'Bad Request: Missing URL');
@@ -351,6 +413,35 @@ function startServer(port: number): void {
         }
         if (!isForwardableUrl(targetUrl)) {
             return respondText(res, 400, 'Bad Request: Unsupported Protocol');
+        }
+
+        if (cacheKey && cacheStore) {
+            // 缓存路径只转发插件 headers + 浏览器 UA，避免把发往本地代理的
+            // Referer/Origin/Cookie 带给源站（与带 headers 的直连行为不一致）
+            const cacheHeaders: Record<string, string> = { ...headers };
+            const hasUserAgent = Object.keys(cacheHeaders).some(
+                (key) => key.toLowerCase() === 'user-agent',
+            );
+            const browserUserAgent = req.headers['user-agent'];
+            if (!hasUserAgent && browserUserAgent) {
+                cacheHeaders['user-agent'] = browserUserAgent;
+            }
+
+            handleCachedRequest(req, res, targetUrl, cacheHeaders, cacheKey, {
+                store: cacheStore,
+                httpAgent,
+                httpsAgent,
+                resolveSource: refreshSource,
+                getSourceOverride: (key) => sourceOverrides.get(key),
+            }).catch((err) => {
+                console.error('[RequestForwarder Worker] Cache proxy error:', err?.message ?? err);
+                if (!res.headersSent && res.writable) {
+                    respondText(res, 502, 'Bad Gateway');
+                } else if (!res.destroyed) {
+                    res.destroy();
+                }
+            });
+            return;
         }
 
         forwardRequest(res, targetUrl, {
@@ -394,8 +485,58 @@ process.parentPort?.on('message', (e: Electron.MessageEvent) => {
             // token 下发后才开始监听，保证服务器从第一个请求起就处于鉴权状态
             if (!tokenBuffer && data.token) {
                 tokenBuffer = Buffer.from(data.token);
+                if (data.cacheDir) {
+                    cacheStore = new PlayCacheStore(data.cacheDir);
+                    void cacheStore.init().catch((err) => {
+                        console.error(
+                            '[RequestForwarder Worker] Failed to init cache store:',
+                            err?.message ?? err,
+                        );
+                    });
+                }
                 startServer(DEFAULT_PORT);
             }
+            break;
+        }
+        case 'clear-cache': {
+            sourceOverrides.clear();
+            lastRefreshAt.clear();
+            void cacheStore?.clear().catch((err) => {
+                console.error(
+                    '[RequestForwarder Worker] Failed to clear cache:',
+                    err?.message ?? err,
+                );
+            });
+            break;
+        }
+        case 'refresh-source-result': {
+            const resolve = pendingRefresh.get(data.requestId);
+            if (resolve) {
+                pendingRefresh.delete(data.requestId);
+                resolve(data.source ?? null);
+            }
+            break;
+        }
+        case 'delete-cache': {
+            void (async () => {
+                let deleted = 0;
+                for (const key of data.cacheKeys) {
+                    try {
+                        if (!cacheStore) continue;
+                        await cacheStore.delete(key);
+                        sourceOverrides.delete(key);
+                        lastRefreshAt.delete(key);
+                        deleted += 1;
+                    } catch (err: any) {
+                        console.error(
+                            '[RequestForwarder Worker] Failed to delete cache:',
+                            key,
+                            err?.message ?? err,
+                        );
+                    }
+                }
+                postMessage({ type: 'delete-cache-result', requestId: data.requestId, deleted });
+            })();
             break;
         }
         case 'shutdown': {

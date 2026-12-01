@@ -6,12 +6,20 @@
  * 监听连接信息变更事件，worker 重启后自动更新。
  */
 
-import type { IRequestForwarderInfo } from '@appTypes/infra/requestForwarder';
-import { CONTEXT_BRIDGE_KEY, TOKEN_PARAM } from './common/constant';
+import type {
+    IPlayCacheEntryInfo,
+    IPlayCacheInfo,
+    IRequestForwarderInfo,
+} from '@appTypes/infra/requestForwarder';
+import { CACHE_KEY_PARAM, CONTEXT_BRIDGE_KEY, TOKEN_PARAM } from './common/constant';
 
 interface IMod {
     getInfo(): Promise<IRequestForwarderInfo | null>;
     onInfoChanged(callback: (info: IRequestForwarderInfo | null) => void): () => void;
+    getCacheInfo(): Promise<IPlayCacheInfo>;
+    getCacheEntries(): Promise<IPlayCacheEntryInfo[]>;
+    deleteCacheEntries(cacheKeys: string[]): Promise<number>;
+    clearCache(): Promise<IPlayCacheInfo>;
 }
 
 const mod = window[CONTEXT_BRIDGE_KEY as any] as unknown as IMod;
@@ -75,23 +83,15 @@ class RequestForwarder {
     /**
      * 构建代理 URL
      *
-     * 将访问令牌、目标 URL 和自定义 headers 编码为本地代理服务器的查询参数。
+     * 将访问令牌、目标 URL、自定义 headers 和可选 cacheKey 编码为本地代理服务器的查询参数。
      * 如果代理未就绪或 URL 不需要代理，返回原始 URL（优雅降级）。
      *
      * @param url 目标音频 URL
      * @param headers 需要附加的自定义 HTTP 头
+     * @param cacheKey 播放缓存 key；传入后代理会把字节按块缓存，供播放/下载/指纹共享
      * @returns 代理 URL 或原始 URL
-     *
-     * @example
-     * ```ts
-     * const src = requestForwarder.buildProxyUrl(
-     *     'https://example.com/audio.mp3',
-     *     { 'Referer': 'https://example.com', 'Cookie': 'session=abc' }
-     * );
-     * audioElement.src = src;
-     * ```
      */
-    buildProxyUrl(url: string, headers?: Record<string, string>): string {
+    buildProxyUrl(url: string, headers?: Record<string, string>, cacheKey?: string): string {
         const info = this.info;
         if (info === null || !this.isProxyRequired(url)) {
             return url;
@@ -104,8 +104,31 @@ class RequestForwarder {
         if (headers && Object.keys(headers).length > 0) {
             params.set('headers', JSON.stringify(headers));
         }
+        if (cacheKey) {
+            params.set(CACHE_KEY_PARAM, cacheKey);
+        }
 
         return `http://127.0.0.1:${info.port}/?${params.toString()}`;
+    }
+
+    /** 播放缓存占用信息 */
+    getCacheInfo(): Promise<IPlayCacheInfo> {
+        return mod.getCacheInfo();
+    }
+
+    /** 播放缓存条目列表 */
+    getCacheEntries(): Promise<IPlayCacheEntryInfo[]> {
+        return mod.getCacheEntries();
+    }
+
+    /** 删除指定缓存 key，返回实际删除数 */
+    deleteCacheEntries(cacheKeys: string[]): Promise<number> {
+        return mod.deleteCacheEntries(cacheKeys);
+    }
+
+    /** 清空播放缓存 */
+    clearCache(): Promise<IPlayCacheInfo> {
+        return mod.clearCache();
     }
 
     /**

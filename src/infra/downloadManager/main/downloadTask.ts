@@ -12,6 +12,9 @@ import path from 'path';
 import axios from 'axios';
 import { safeParse } from '@common/safeSerialize';
 import type { IDownloadTask } from '@appTypes/infra/downloadManager';
+import requestForwarder from '@infra/requestForwarder/main';
+import { buildPlayCacheKey } from '@infra/requestForwarder/common/cacheKey';
+import appConfig from '@infra/appConfig/main';
 
 /** MIME → 文件扩展名映射 */
 const MIME_TO_EXT: Record<string, string> = {
@@ -37,6 +40,8 @@ export class DownloadTask {
     private writeStream: fs.WriteStream | null = null;
     private lastSpeedCheckTime = 0;
     private lastSpeedCheckBytes = 0;
+    /** 完整性校验失败：finally 中等待流关闭后删除坏的临时文件 */
+    private sizeMismatch = false;
 
     constructor(task: IDownloadTask) {
         this.task = task;
@@ -51,10 +56,11 @@ export class DownloadTask {
         onCompleted: () => void,
         onError: (err: Error) => void,
     ): Promise<void> {
+        this.sizeMismatch = false;
         try {
             const mediaSource = safeParse<Record<string, any>>(this.task.mediaSource ?? '');
             if (!mediaSource) throw new Error('Invalid mediaSource');
-            const url = mediaSource.url;
+            let url = mediaSource.url;
             if (!url) throw new Error('No download URL');
 
             // 1. 检查已有临时文件（断点续传）
@@ -78,6 +84,18 @@ export class DownloadTask {
             }
             if (existingBytes > 0) {
                 headers['Range'] = `bytes=${existingBytes}-`;
+            }
+
+            // 走播放缓存代理：已缓存的块直接命中，只有缺口回源。
+            // Range 由下载器作为真实请求头发给代理，这里不塞进 URL 参数。
+            if (appConfig.getConfigByKey('playCache.enabled') !== false) {
+                const proxyHeaders = { ...headers };
+                delete proxyHeaders['Range'];
+                url = requestForwarder.buildProxyUrl(
+                    url,
+                    proxyHeaders,
+                    buildPlayCacheKey(this.task.platform, this.task.musicId, this.task.quality),
+                );
             }
 
             // 3. 发起请求
@@ -136,23 +154,65 @@ export class DownloadTask {
                 dataStream.on('error', reject);
             });
 
-            // 7. 推断文件扩展名（从 Content-Type，兜底 .mp3）
+            // 7. 完整性校验：避免把截断/损坏的临时文件标记为完成
+            const stat = await fsp.stat(this.task.tempPath!);
+            if (stat.size === 0) {
+                const err: Error & { code?: string } = new Error('下载文件为空');
+                err.code = 'SIZE_MISMATCH';
+                throw err;
+            }
+            if (this.task.totalBytes > 0 && stat.size !== this.task.totalBytes) {
+                const err: Error & { code?: string } = new Error(
+                    `下载文件大小不匹配（${stat.size}/${this.task.totalBytes} 字节）`,
+                );
+                err.code = 'SIZE_MISMATCH';
+                throw err;
+            }
+            if (this.task.downloadedBytes > 0 && stat.size !== this.task.downloadedBytes) {
+                const err: Error & { code?: string } = new Error(
+                    `下载写入字节不匹配（${stat.size}/${this.task.downloadedBytes} 字节）`,
+                );
+                err.code = 'SIZE_MISMATCH';
+                throw err;
+            }
+
+            // 8. 推断文件扩展名（从 Content-Type，兜底 .mp3）
             const contentType = String(response.headers['content-type'] ?? '');
             const finalPath = await this.resolveFinalPath(contentType);
 
-            // 8. 下载完成 → rename 临时文件
+            // 9. 下载完成 → rename 临时文件
             await fsp.rename(this.task.tempPath!, finalPath);
             this.task.filePath = finalPath;
 
             onCompleted();
         } catch (err: any) {
             if (axios.isCancel(err)) return;
+            if (err?.code === 'SIZE_MISMATCH') {
+                // 坏临时文件不能留着续传，否则重试会一直失败（finally 中删除）
+                this.sizeMismatch = true;
+            }
             onError(err);
         } finally {
-            // 确保 writeStream 被清理
+            // 确保 writeStream 被清理；完整性失败时等 close 后再删临时文件
+            const shouldRemoveTemp = this.sizeMismatch;
             if (this.writeStream) {
-                this.writeStream.destroy();
+                const stream = this.writeStream;
                 this.writeStream = null;
+                await Promise.race([
+                    new Promise<void>((resolve) => {
+                        if (stream.closed) {
+                            resolve();
+                            return;
+                        }
+                        stream.once('close', () => resolve());
+                        stream.destroy();
+                    }),
+                    // 极端情况下 close 不触发，避免下载任务卡在 finally
+                    new Promise<void>((resolve) => setTimeout(resolve, 1000)),
+                ]);
+            }
+            if (shouldRemoveTemp) {
+                await fsp.rm(this.task.tempPath!, { force: true }).catch(() => {});
             }
         }
     }

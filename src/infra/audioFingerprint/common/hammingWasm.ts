@@ -5,7 +5,7 @@
  * popcount。wasm 一次处理 4 项，实测比 JS SWAR 快约 3.6 倍。
  *
  * 二进制由同目录 hamming.wat 编译后内联（629 字节，base64 见下），
- * 修改 WAT 后执行：node scripts/build-hamming-wasm.mjs
+ * 修改 WAT 后必须重新生成，步骤见同目录 README.md。
  *
  * 兼容性：运行时用 WebAssembly.validate 探测。以下情况自动回退到
  * 等价 JS 实现，功能不降级，只是慢几倍：
