@@ -1,0 +1,94 @@
+// ============================================================================
+// SimilarityBadge — 播放栏本地库比对结果
+// ============================================================================
+
+.similarity-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 18px;
+    padding: 0 5px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: var(--text-overline-size);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition:
+        background-color var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard),
+        border-color var(--duration-fast) var(--ease-standard);
+
+    &__icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    &__spin {
+        animation: similarity-badge-spin 1s linear infinite;
+    }
+
+    &.is-waiting,
+    &.is-checking,
+    &.is-error {
+        color: var(--color-text-muted);
+    }
+
+    &.is-waiting:hover,
+    &.is-checking:hover,
+    &.is-error:hover {
+        color: var(--color-text-secondary);
+        background: var(--color-fill-subtle);
+    }
+
+    &.is-clean {
+        color: var(--color-status-success-text);
+        background: color-mix(in srgb, var(--color-status-success-text) 10%, transparent);
+        border-color: color-mix(in srgb, var(--color-status-success-text) 24%, transparent);
+    }
+
+    &.is-clean:hover {
+        background: color-mix(in srgb, var(--color-status-success-text) 16%, transparent);
+    }
+
+    &.is-versioned {
+        color: var(--color-status-warn-text);
+        background: color-mix(in srgb, var(--color-status-warn-text) 10%, transparent);
+        border-color: var(--color-status-warn-border);
+    }
+
+    &.is-versioned:hover {
+        background: color-mix(in srgb, var(--color-status-warn-text) 16%, transparent);
+    }
+
+    &.is-duplicate {
+        color: var(--color-status-danger-text);
+        background: var(--color-status-danger-bg);
+        border-color: var(--color-status-danger-border);
+    }
+
+    &.is-duplicate:hover {
+        background: color-mix(in srgb, var(--color-status-danger-text) 16%, transparent);
+    }
+
+    &:focus-visible {
+        outline: none;
+        box-shadow:
+            0 0 0 var(--focus-ring-offset) var(--color-bg-base),
+            var(--focus-ring);
+    }
+}
+
+@keyframes similarity-badge-spin {
+    from {
+        transform: rotate(0deg);
+    }
+
+    to {
+        transform: rotate(360deg);
+    }
+}

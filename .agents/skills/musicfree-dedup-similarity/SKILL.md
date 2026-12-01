@@ -29,7 +29,8 @@ description: MusicFreeDesktop 本地音乐去重与相似歌曲功能的长期�
   - `ee14383 feat(player): 新增播放缓存代理，播放与下载复用同一份流量`
   - `ccdabfd feat(player): 播放缓存支持音源过期刷新与下载完整性校验`
   - `1968a40 fix(player): 缓存代理并发 probe 按 key 串行化，避免重复拉首块`
-- 播放设置缓存占用行的「查看歌曲缓存」弹窗已实现（提交 `06e85af` + `fa7b6d8`，待实机验证）；音纹接入播放缓存尚未实现，交由另一个会话设计执行。
+- 播放设置缓存占用行的「查看歌曲缓存」弹窗已实现（提交 `06e85af` + `fa7b6d8`，待实机验证）。
+- **音纹自动接入播放缓存已实现（2026-12，见「九」）**：前 120 秒块齐后自动比对本地库，播放条展示结果，下载前提示。
 - 原有「旁路播放缓存（双倍流量）」方案已被实际实现取代，见「七」。
 
 ---
@@ -465,7 +466,83 @@ similarityIndexingAtom: { running, done, total }
 - 实测本机 1387 首 / 13.5MB 缓存：`structuredClone` 42ms；二次扫描从 1387 次 IPC 压到 1 次。
 - 结论：本机规模下 Hamming 对比从 ~0.5s 降到 ~0.14s，亚秒级；真正的耗时大头仍是首次 fpcalc（1387 首 × ~200ms / 8 并发 ≈ 35s）。
 
-## 九、维护规则
+## 九、播放缓存自动相似检测（2026-12，已实现）
+
+> 对应原「二、被动相似检测」的落地版本。当前在 `dev` 分支（已包含性能版本 `7cec66d` 的 preflight / WASM matcher）。
+
+### 9.1 触发与数据流
+
+- 播放/下载继续走原有缓存代理，取源逻辑未改。
+- 代理 URL 新增可选 `duration` 查询参数（秒）：`audioController.setTrackSource` 取 `musicItem.duration`，`downloadTask` 取 `musicItemRaw.duration`；worker 写入 `meta.duration`。旧条目会在下次访问时补写。
+- **实际踩坑**：在线歌曲的 `music_items.duration` 可能为 `null`，cache meta 因此没有 duration；`trackPlayer.playIndex` 现在会用队列 slim 的 duration 兜底。
+- **播放器回写真实时长**：`audioController` 在 `loadedmetadata` / `durationchange` 拿到 `audio.duration` 后，经 `requestForwarder.setCacheDuration(cacheKey, duration)` → IPC → worker `update-duration` 写入 meta，并清掉该 key 的音纹通知标记重新计算前缀。这样插件 duration 为 null 的歌曲（如 `元力WY/421160377 天然淋浴器`，3:42）不用等整曲 100% 缓存，约到 120 秒对应的字节比例就会触发检测。
+- worker 每次写块/命中条目后调用 `maybeNotifyFingerprint`：
+  - `PlayCacheStore.getPrefixCoverage(entry, 120)`：按 `总字节 × 120 / duration × 1.06 + 1 块` 计算前缀范围；无 duration 时只有整曲完整才返回；
+  - 检查 0..endIndex 块是否全部落盘；
+  - `writePrefixFile` 按序拼成 `<entry.dir>/preview-120.<ext>`；
+  - 通过 `fingerprint-ready` 消息 → 主进程 `windowManager.broadcast(IPC.FINGERPRINT_READY)` → renderer。
+- 事件带 `isFull`：前缀是否覆盖整曲。缺 duration 的完整缓存靠它用 fpcalc 的实际时长兜底。
+- 每个 cacheKey 每个 worker 生命周期只通知一次；若先发过部分样本、之后整曲补齐，会补发一次 `isFull` 事件用于失败重试。清空/删除缓存时清理去重集合。
+- 播放开始（`audioController.setTrackSource` 走代理时）调用 `requestForwarder.notifyPlaybackStarted(cacheKey)` → worker 清除该 key 的通知标记，若缓存已满足条件立即重新检测。渲染层同时先置 `waiting` 状态。
+- m4a/mp4 的 moov 可能在尾部：**只有整曲缓存完整时**才生成前缀；其他格式按 120 秒前缀。
+- 不额外拉流：只使用正常播放/下载已经经过代理的字节；从中间开始播放且前缀块不存在时不会触发。
+
+### 9.2 renderer 检测
+
+- 文件：`src/renderer/mainWindow/core/similarity/`
+  - `types.ts`：`ISimilarityMatch` / `ISimilarityState`
+  - `store.ts`：`similarityByKeyAtom`，按 `platform+id` 保留会话结果；`useSimilarityState`
+  - `checker.ts`：单曲检测
+  - `index.ts`：`similarity.setup()`，在 `bootstrap/mainWindow.ts` Phase 2.5 注册
+- 检测流程：`audioFingerprint.calculateFingerprint(previewPath)` 得到目标指纹 → 本地库预筛（**标题+歌手归一化后完全一致的始终保留**；其余按时长差 ≤30s，插件时长可能偏差十几秒）→ `preflight` 批量取缓存命中 → miss 用 `PQueue(4)` 跑 fpcalc → `buildFingerprintMatcher([target, ...candidates])` 后逐首 `compare(0, i, 0.80)` → ≥0.88 保留，最多 12 首。
+- **起始偏移对齐（被动检测专用）**：在线音源与本地文件常有零点几秒到几秒的起始偏移，同位置比较会把同一首歌从 0.96 打到 0.5。WASM 同位置低于 0.88 时，再用 `bestOffsetSimilarity` 在 ±40 个指纹项（约 ±5s）内逐项搜索。峰值宽度只有约 ±1 项，**不能粗步长搜索**（实测粗搜会选中随机高分而漏掉真正的 0.936）；随机候选有早退，200 首实测约 20ms。实测「坏女孩」在线/本地从 0.59 提升到 0.936。公共 `groupBySimilarity` 不受影响。
+- 目标时长优先级：`isFull` 时用 fpcalc 实际时长（最准）→ 歌曲元数据 → 代理参数时长。都拿不到时：部分样本记 `waiting`，完整样本记 `error`（中性，不是红色），不扫全库。
+- 状态：`waiting`（缓存未满足 120s）/ `checking` / `done` / `error`。
+- `done` 的 `verdict`：
+  - `clean`：没有相似歌曲（绿色）
+  - `versioned`：相似歌曲全部被 `detectVersionReason` 自动识别或 `version-marks.json` 手动标记为不同版本（黄色）
+  - `duplicate`：存在未标记为不同版本的相似歌曲（红色）
+- 手动版本标记读取 `audioFingerprint.loadMarks()`，签名按 `|` 拆分后看匹配 key 是否在任一组里。
+- 同一首歌同一时间只跑一次；`done` 结果重复广播直接复用（不再区分音质）。
+- 版本差异沿用 `detectVersionReason`（keyword / crosslang / cover）。
+
+### 9.3 UI
+
+- `SimilarityBadge`（`components/business/SimilarityBadge`）：放在 PlayerBar 的喜欢/下载按钮之后。
+  - `waiting`：中性灰 + 「等待缓存」
+  - `checking`：旋转图标 + 「比对中」
+  - `done/clean`：绿色 + 「无重复」
+  - `done/versioned`：黄色 + `≈92%`
+  - `done/duplicate`：红色 + `≈92%`
+  - `error`：中性灰 + 「检测异常」，tooltip 带具体错误；**不要用红色**
+  - 点击打开 `SimilarMusicModal`
+- 检测刚完成（30s 内）且 verdict 为 `duplicate` / `versioned` 时弹一次 Toast（danger / warn），action「查看」打开列表；同一结果不重复弹。
+- `SimilarMusicModal`（`components/business/modals/SimilarMusicModal`）：
+  - 复用 `DuplicateMusicModal/index.scss` 的组/行/两行标题样式，视觉与去重结果一致；
+  - 顶部横幅按 verdict 用红/黄；每行相似度也按 `isVersioned` 用黄/红；
+  - 每行显示相似度、自动版本提示、手动「已标记为不同版本」、「本地已有」、试听、定位；试听复用 `usePreviewPlayer` + `DuplicateMiniPlayer`；
+  - 从下载按钮打开时显示警示说明与「仍然下载」（duplicate 用危险样式）。
+- `DownloadButton`：点击时若该歌已有 `status === 'done' && verdict !== 'clean' && matches.length > 0` 的检测结果，先打开 `SimilarMusicModal`，确认后再 `addTask`；否则保持原逻辑直接下载。
+- 结果保存在内存 atom，切歌不丢，供下载按钮读取；应用退出释放。
+- Toast 组件新增 `danger` 变体（红色），用于 duplicate 提示。
+- **播放进度条缓存层**：worker 在写块/访问条目后广播 `cache-progress`（200ms 节流，完成时必发一次），renderer `core/playCacheProgress/store.ts` 按 `platform+id` 保存；PlayerBar 和全屏播放器的 `ProgressBar` 都把 `receivedBytes/totalBytes` 传给 UIProgressBar 的 `buffered`，样式用 26% brand 色叠在轨道上，tooltip 显示「缓存进度 xx%」。`playback-started` 会强制重发一次进度；CacheModal 删除/清空后调用 `clearPlayCacheProgress()`。
+
+### 9.4 已知实机问题（2026-12 修复）
+
+- **在线歌曲 `meta.duration` 缺失**：`music_items.duration` 可能为 null，代理 URL 带不上时长；缓存完整后旧逻辑按 `payload.duration=0` 直接报错。现在 `fingerprint-ready` 带 `isFull`，整曲样本用 fpcalc 实际时长兜底；`trackPlayer.playIndex/setQuality/resumeFromTruncation/setup` 用队列 slim 的 duration 兜底。
+- **进度条 71% 但徽标等待缓存**：进度条是整曲已缓存字节比例，不是秒数；worker 没有 duration 时无法把 120 秒换算成字节，只能等整曲 complete。播放器回写真实时长后即可在约 120 秒对应比例（再加 6% + 1 块余量）触发。
+- **同曲起始偏移**：本机缓存里的「坏女孩」（`元力WY/174956`）与本地 `坏女孩-徐良, 小凌.mp3`，同位置相似度只有 0.590，偏移 6 个指纹项后 0.936。被动检测必须做偏移搜索，否则会误判为「无重复」。
+- **红色不应表示失败**：`error` 改为中性灰「检测异常」；红色只表示 `duplicate`，黄色表示 `versioned`，绿色表示 `clean`。
+- **用户标记后即时变色**：`DuplicateMusicModal.saveManualMarks` 保存后调用 `similarity.refreshMarkedVersions()`，直接重算已有结果的 `isMarkedVersion` / verdict，不重跑音纹。
+- **重播复用前缀文件**：worker 在覆盖范围未变时跳过重写 `preview-120.*`，避免刷新 mtime 让目标指纹缓存失效。
+
+### 9.5 验证
+
+- `npx tsc --noEmit -p tsconfig.json`
+- `npx eslint`（similarity / requestForwarder / 相关 UI）
+- `npx prettier --write`
+
+## 十、维护规则
 
 - 每完成一个阶段，更新「当前工作区状态」和「分阶段落地」的勾选状态。
 - 用户确认「待确认决策」后，把结论写进本文件，删掉对应待确认项。

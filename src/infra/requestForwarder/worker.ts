@@ -17,6 +17,8 @@
 import http from 'http';
 import https from 'https';
 import crypto from 'crypto';
+import path from 'path';
+import fsp from 'fs/promises';
 import { pipeline } from 'stream';
 import { HttpProxyAgent } from 'http-proxy-agent';
 import { HttpsProxyAgent } from 'https-proxy-agent';
@@ -26,9 +28,14 @@ import type {
     ISourceRefreshResult,
 } from '@appTypes/infra/requestForwarder';
 import { safeParse } from '@common/safeSerialize';
-import { CACHE_KEY_PARAM, TOKEN_PARAM } from './common/constant';
-import { PlayCacheStore } from './common/cacheStore';
+import { CACHE_KEY_PARAM, DURATION_PARAM, TOKEN_PARAM } from './common/constant';
+import { PlayCacheStore, readCacheMetaFiles, type IPlayCacheEntry } from './common/cacheStore';
 import { handleCachedRequest } from './common/cacheProxy';
+import { parsePlayCacheKey } from './common/cacheKey';
+import {
+    DEFAULT_FINGERPRINT_SECONDS,
+    normalizeFingerprintSeconds,
+} from '@infra/audioFingerprint/common/constant';
 
 const DEFAULT_PORT = 52735;
 const MAX_PORT_RETRIES = 20;
@@ -82,6 +89,195 @@ let tokenBuffer: Buffer | null = null;
 
 /** 播放缓存存储；主进程未下发 cacheDir 时为 null，缓存请求降级为纯转发 */
 let cacheStore: PlayCacheStore | null = null;
+
+// ─── 播放缓存 → 音纹检测 ───
+
+/** 只需缓存歌曲开头这么多秒即可计算音纹；由主进程按配置同步 */
+let fingerprintPrefixSeconds = DEFAULT_FINGERPRINT_SECONDS;
+/** 最近开始播放的 cacheKey，采样时长变化后用于重新检测 */
+let lastPlaybackCacheKey: string | null = null;
+/** 采样时长变化时的前缀文件清理，拼前缀前需要等待它结束 */
+let previewCleanupPromise: Promise<void> | null = null;
+/** 缓存进度上报节流，避免每个 Range 请求都广播 */
+const CACHE_PROGRESS_THROTTLE_MS = 200;
+const lastCacheProgressAt = new Map<string, number>();
+/** 已经上报过 100% 的 key，避免完整缓存被每个 Range 请求重复广播 */
+const cacheProgressComplete = new Set<string>();
+
+/** 已通知 renderer 的缓存 key；每个 key 每个生命周期只算一次 */
+const fingerprintNotified = new Set<string>();
+/** 已通知过「整曲样本」的缓存 key；用于缺时长时补发完整样本 */
+const fingerprintFullNotified = new Set<string>();
+/** 正在拼前缀文件的缓存 key，避免重复拼接 */
+const fingerprintPending = new Set<string>();
+
+const MIME_TO_EXT: Record<string, string> = {
+    'audio/mpeg': 'mp3',
+    'audio/mp4': 'm4a',
+    'audio/x-m4a': 'm4a',
+    'audio/aac': 'aac',
+    'audio/flac': 'flac',
+    'audio/x-flac': 'flac',
+    'audio/ogg': 'ogg',
+    'application/ogg': 'ogg',
+    'audio/opus': 'opus',
+    'audio/webm': 'webm',
+    'audio/wav': 'wav',
+    'audio/x-wav': 'wav',
+};
+
+function previewExtension(contentType: string): string {
+    const mime = (contentType || '').split(';')[0].trim().toLowerCase();
+    return MIME_TO_EXT[mime] ?? 'bin';
+}
+
+/** 把当前条目已缓存字节数广播给播放器进度条（200ms 节流，完成时必发一次） */
+function notifyCacheProgress(entry: IPlayCacheEntry): void {
+    const store = cacheStore;
+    if (!store) return;
+
+    const complete = !!entry.meta.complete;
+    if (complete) {
+        if (cacheProgressComplete.has(entry.key)) return;
+        cacheProgressComplete.add(entry.key);
+    } else {
+        // 坏块被丢弃/缓存回退时，允许进度重新上涨后再次上报 100%
+        cacheProgressComplete.delete(entry.key);
+        const now = Date.now();
+        if (now - (lastCacheProgressAt.get(entry.key) ?? 0) < CACHE_PROGRESS_THROTTLE_MS) {
+            return;
+        }
+        lastCacheProgressAt.set(entry.key, now);
+    }
+
+    const parts = parsePlayCacheKey(entry.key);
+    if (!parts) return;
+
+    postMessage({
+        type: 'cache-progress',
+        payload: {
+            cacheKey: entry.key,
+            platform: parts.platform,
+            musicId: parts.id,
+            quality: parts.quality,
+            totalBytes: entry.meta.totalBytes,
+            receivedBytes: store.getReceivedBytes(entry),
+            complete,
+        },
+    });
+}
+
+/** 前 N 秒块齐全（N 为配置的采样时长）时拼出前缀文件并通知 renderer */
+function maybeNotifyFingerprint(entry: IPlayCacheEntry): void {
+    const store = cacheStore;
+    if (!store || fingerprintPending.has(entry.key)) return;
+
+    const prefixSeconds = fingerprintPrefixSeconds;
+    const coverage = store.getPrefixCoverage(entry, prefixSeconds);
+    if (!coverage) return;
+    for (let index = 0; index <= coverage.endIndex; index++) {
+        if (!store.hasPiece(entry, index)) return;
+    }
+
+    const isFull = coverage.endIndex >= store.getPieceCount(entry) - 1;
+    if (fingerprintNotified.has(entry.key)) {
+        // 已经通知过整曲，或当前仍只是 120 秒前缀：无需重复通知。
+        // 例外：先发过部分样本，后面整曲补齐时补发一次完整样本，
+        // 用于「缺时长的缓存条目」和「部分样本 fpcalc 失败」的重试。
+        if (fingerprintFullNotified.has(entry.key) || !isFull) return;
+    }
+
+    fingerprintPending.add(entry.key);
+    void (async () => {
+        try {
+            if (previewCleanupPromise) await previewCleanupPromise;
+            if (prefixSeconds !== fingerprintPrefixSeconds) return;
+
+            const previewPath = path.join(
+                entry.dir,
+                `preview-${prefixSeconds}.${previewExtension(entry.meta.contentType)}`,
+            );
+            // 覆盖范围没变时复用已有前缀文件，避免每次重播都刷新 mtime、
+            // 让 fingerprint-cache.json 里的目标指纹失效重算
+            let needsBuild = true;
+            try {
+                needsBuild = (await fsp.stat(previewPath)).size !== coverage.prefixBytes;
+            } catch {
+                // 文件不存在，需要生成
+            }
+            if (needsBuild) {
+                const ok = await store.writePrefixFile(entry, coverage.endIndex, previewPath);
+                if (!ok) return;
+            }
+
+            // 拼接期间采样时长配置变了：丢弃旧样本，等配置清理后重新生成
+            if (prefixSeconds !== fingerprintPrefixSeconds) return;
+
+            const parts = parsePlayCacheKey(entry.key);
+            if (!parts) return;
+
+            fingerprintNotified.add(entry.key);
+            if (isFull) fingerprintFullNotified.add(entry.key);
+
+            postMessage({
+                type: 'fingerprint-ready',
+                payload: {
+                    cacheKey: entry.key,
+                    platform: parts.platform,
+                    musicId: parts.id,
+                    quality: parts.quality,
+                    duration: entry.meta.duration ?? 0,
+                    previewPath,
+                    contentType: entry.meta.contentType ?? 'application/octet-stream',
+                    isFull,
+                    sampleSeconds: prefixSeconds,
+                },
+            });
+        } catch (err: any) {
+            console.error(
+                '[RequestForwarder Worker] Failed to build fingerprint preview:',
+                err?.message ?? err,
+            );
+        } finally {
+            fingerprintPending.delete(entry.key);
+            // 配置在拼接期间变化时，用新时长再跑一次
+            if (prefixSeconds !== fingerprintPrefixSeconds) {
+                maybeNotifyFingerprint(entry);
+            }
+        }
+    })();
+}
+
+/** 删除所有缓存条目的音纹前缀文件（采样时长变化时调用） */
+async function clearFingerprintPreviews(): Promise<void> {
+    const store = cacheStore;
+    if (!store) return;
+    try {
+        const metas = await readCacheMetaFiles(store.getRootDir());
+        await Promise.all(
+            metas.map(async ({ dir }) => {
+                let files: string[];
+                try {
+                    files = await fsp.readdir(dir);
+                } catch {
+                    return;
+                }
+                await Promise.all(
+                    files
+                        .filter((file) => file.startsWith('preview-'))
+                        .map((file) =>
+                            fsp.rm(path.join(dir, file), { force: true }).catch(() => {}),
+                        ),
+                );
+            }),
+        );
+    } catch (err: any) {
+        console.error(
+            '[RequestForwarder Worker] Failed to clear fingerprint previews:',
+            err?.message ?? err,
+        );
+    }
+}
 
 /** 代理 Agent（由主进程通过 IPC 动态更新） */
 let httpAgent: HttpProxyAgent<string> | undefined;
@@ -400,6 +596,8 @@ function startServer(port: number): void {
         const url = query.get('url');
         const headers = sanitizeHeaders(safeParse<unknown>(query.get('headers') ?? '', {}));
         const cacheKey = query.get(CACHE_KEY_PARAM);
+        const rawDuration = Number(query.get(DURATION_PARAM));
+        const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : undefined;
 
         if (!url) {
             return respondText(res, 400, 'Bad Request: Missing URL');
@@ -431,8 +629,13 @@ function startServer(port: number): void {
                 store: cacheStore,
                 httpAgent,
                 httpsAgent,
+                duration,
                 resolveSource: refreshSource,
                 getSourceOverride: (key) => sourceOverrides.get(key),
+                onEntryUpdated: (entry) => {
+                    notifyCacheProgress(entry);
+                    maybeNotifyFingerprint(entry);
+                },
             }).catch((err) => {
                 console.error('[RequestForwarder Worker] Cache proxy error:', err?.message ?? err);
                 if (!res.headersSent && res.writable) {
@@ -485,6 +688,7 @@ process.parentPort?.on('message', (e: Electron.MessageEvent) => {
             // token 下发后才开始监听，保证服务器从第一个请求起就处于鉴权状态
             if (!tokenBuffer && data.token) {
                 tokenBuffer = Buffer.from(data.token);
+                fingerprintPrefixSeconds = normalizeFingerprintSeconds(data.fingerprintSeconds);
                 if (data.cacheDir) {
                     cacheStore = new PlayCacheStore(data.cacheDir);
                     void cacheStore.init().catch((err) => {
@@ -501,6 +705,12 @@ process.parentPort?.on('message', (e: Electron.MessageEvent) => {
         case 'clear-cache': {
             sourceOverrides.clear();
             lastRefreshAt.clear();
+            fingerprintNotified.clear();
+            fingerprintFullNotified.clear();
+            fingerprintPending.clear();
+            lastCacheProgressAt.clear();
+            cacheProgressComplete.clear();
+            lastPlaybackCacheKey = null;
             void cacheStore?.clear().catch((err) => {
                 console.error(
                     '[RequestForwarder Worker] Failed to clear cache:',
@@ -526,6 +736,12 @@ process.parentPort?.on('message', (e: Electron.MessageEvent) => {
                         await cacheStore.delete(key);
                         sourceOverrides.delete(key);
                         lastRefreshAt.delete(key);
+                        fingerprintNotified.delete(key);
+                        fingerprintFullNotified.delete(key);
+                        fingerprintPending.delete(key);
+                        lastCacheProgressAt.delete(key);
+                        cacheProgressComplete.delete(key);
+                        if (lastPlaybackCacheKey === key) lastPlaybackCacheKey = null;
                         deleted += 1;
                     } catch (err: any) {
                         console.error(
@@ -537,6 +753,75 @@ process.parentPort?.on('message', (e: Electron.MessageEvent) => {
                 }
                 postMessage({ type: 'delete-cache-result', requestId: data.requestId, deleted });
             })();
+            break;
+        }
+        case 'playback-started': {
+            // 用户重新播放：清掉结果通知标记，若缓存已满足样本条件立即重新检测；
+            // 同时强制重发一次缓存进度，保证进度条在换歌/重播后能拿到当前值。
+            lastPlaybackCacheKey = data.cacheKey;
+            fingerprintNotified.delete(data.cacheKey);
+            fingerprintFullNotified.delete(data.cacheKey);
+            cacheProgressComplete.delete(data.cacheKey);
+            lastCacheProgressAt.delete(data.cacheKey);
+            void cacheStore
+                ?.get(data.cacheKey)
+                .then((entry) => {
+                    if (!entry) return;
+                    notifyCacheProgress(entry);
+                    maybeNotifyFingerprint(entry);
+                })
+                .catch(() => {
+                    // 条目不存在/已清理时不需要重试
+                });
+            break;
+        }
+        case 'update-duration': {
+            // 插件元数据 duration 常为 null，播放器读到真实时长后回写。
+            // 时长变化会影响采样前缀范围，需要清掉通知标记重新计算。
+            void (async () => {
+                const store = cacheStore;
+                if (!store) return;
+                const entry = await store.get(data.cacheKey);
+                if (!entry) return;
+                const changed = entry.meta.duration !== data.duration;
+                await store.setDuration(entry, data.duration);
+                if (!changed) return;
+
+                fingerprintNotified.delete(entry.key);
+                fingerprintFullNotified.delete(entry.key);
+                maybeNotifyFingerprint(entry);
+            })().catch((err) => {
+                console.error(
+                    '[RequestForwarder Worker] Failed to update cache duration:',
+                    err?.message ?? err,
+                );
+            });
+            break;
+        }
+        case 'set-fingerprint-seconds': {
+            const next = normalizeFingerprintSeconds(data.seconds);
+            if (next === fingerprintPrefixSeconds) break;
+            fingerprintPrefixSeconds = next;
+
+            // 旧前缀文件按旧时长生成，全部丢弃；通知标记也清空，
+            // 若当前有播放中的歌曲，清理完后立即用新时长重新检测。
+            fingerprintNotified.clear();
+            fingerprintFullNotified.clear();
+            const cleanup = clearFingerprintPreviews();
+            previewCleanupPromise = cleanup;
+            void cleanup
+                .finally(async () => {
+                    if (previewCleanupPromise === cleanup) previewCleanupPromise = null;
+                    const store = cacheStore;
+                    if (!store || !lastPlaybackCacheKey) return;
+                    const entry = await store.get(lastPlaybackCacheKey);
+                    if (!entry) return;
+                    notifyCacheProgress(entry);
+                    maybeNotifyFingerprint(entry);
+                })
+                .catch(() => {
+                    // 清理/重检失败时等下一次播放或配置变更再试
+                });
             break;
         }
         case 'shutdown': {

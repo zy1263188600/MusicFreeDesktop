@@ -1,0 +1,83 @@
+// ============================================================================
+// SimilarMusicModal — 本地库相似歌曲（复用去重结果列表样式）
+// ============================================================================
+
+.similar-music-modal {
+    &__hint {
+        padding: var(--space-2) var(--space-3);
+        border-radius: var(--radius-control);
+        background: color-mix(in srgb, var(--color-status-warn-text) 10%, transparent);
+        box-shadow: inset 0 0 0 1px var(--color-status-warn-border);
+        color: var(--color-status-warn-text);
+        font-size: var(--text-caption-size);
+        line-height: 1.5;
+
+        &.is-versioned {
+            background: color-mix(in srgb, var(--color-status-warn-text) 10%, transparent);
+            box-shadow: inset 0 0 0 1px var(--color-status-warn-border);
+            color: var(--color-status-warn-text);
+        }
+
+        &.is-duplicate {
+            background: var(--color-status-danger-bg);
+            box-shadow: inset 0 0 0 1px var(--color-status-danger-border);
+            color: var(--color-status-danger-text);
+        }
+    }
+
+    &__state {
+        padding: var(--space-8) var(--space-3);
+        border: 1px dashed var(--color-border-subtle);
+        border-radius: var(--radius-card);
+        text-align: center;
+        font-size: var(--text-caption-size);
+        color: var(--color-text-muted);
+    }
+
+    &__match {
+        flex-shrink: 0;
+        padding: 1px 6px;
+        border-radius: var(--radius-badge);
+        font-size: var(--text-caption-size);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+
+        &.is-versioned {
+            background: color-mix(in srgb, var(--color-status-warn-text) 14%, transparent);
+            color: var(--color-status-warn-text);
+        }
+
+        &.is-duplicate {
+            background: var(--color-status-danger-bg);
+            color: var(--color-status-danger-text);
+        }
+    }
+
+    &__same,
+    &__version,
+    &__marked {
+        flex-shrink: 0;
+        padding: 1px 6px;
+        border: 1px solid var(--color-border-subtle);
+        border-radius: var(--radius-badge);
+        color: var(--color-text-muted);
+        font-size: var(--text-caption-size);
+        white-space: nowrap;
+    }
+
+    &__version {
+        color: var(--color-text-brand);
+        border-color: var(--color-fill-brand-muted);
+    }
+
+    &__marked {
+        color: var(--color-status-warn-text);
+        border-color: var(--color-status-warn-border);
+    }
+
+    &__footnote {
+        font-size: var(--text-caption-size);
+        color: var(--color-text-muted);
+        line-height: 1.5;
+    }
+}

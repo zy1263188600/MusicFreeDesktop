@@ -93,6 +93,9 @@ requestForwarder.setup(windowManager);
 async function bootstrapInfra(windowManager: IWindowManager) {
     await logger.setup();
     await appConfig.setup(windowManager);
+    requestForwarder.setFingerprintSeconds(
+        appConfig.getConfigByKey('localMusic.fingerprintSeconds'),
+    );
     await i18n.setup(appConfig);
     appSync.setup(windowManager);
     shortCut.setup({

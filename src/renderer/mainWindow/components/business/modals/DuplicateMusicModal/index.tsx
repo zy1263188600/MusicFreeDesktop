@@ -21,6 +21,12 @@ import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import localMusic from '@infra/localMusic/renderer';
 import audioFingerprint from '@infra/audioFingerprint/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
+import similarity from '@renderer/mainWindow/core/similarity';
+import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
+import {
+    DEFAULT_FINGERPRINT_SECONDS,
+    normalizeFingerprintSeconds,
+} from '@infra/audioFingerprint/common/constant';
 import formatDuration from '@common/formatDuration';
 import formatFileSize from '@common/formatFileSize';
 import { RequestStatus } from '@common/constant';
@@ -133,6 +139,10 @@ export default function DuplicateMusicModal({ close }: DuplicateMusicModalProps)
     };
     const [binError, setBinError] = useState<string | null>(null);
     const [cacheSize, setCacheSize] = useState('0.0MB');
+    const [configuredSeconds] = useConfigValue('localMusic.fingerprintSeconds');
+    const sampleSeconds = normalizeFingerprintSeconds(
+        configuredSeconds ?? DEFAULT_FINGERPRINT_SECONDS,
+    );
     const [manualMarks, setManualMarks] = useState<string[]>([]);
     const [versionOpen, setVersionOpen] = useState(false);
     // 删除就地确认：记录处于确认态的结果 key，避免弹全局确认框打断列表
@@ -218,6 +228,8 @@ export default function DuplicateMusicModal({ close }: DuplicateMusicModalProps)
         setManualMarks(marks);
         try {
             await audioFingerprint.saveMarks(marks);
+            // 已有的播放相似结果即时从红变黄（或反过来），无需重新计算音纹
+            void similarity.refreshMarkedVersions();
         } catch {
             // 写失败下次重进恢复旧值
         }
@@ -538,6 +550,9 @@ export default function DuplicateMusicModal({ close }: DuplicateMusicModalProps)
                         >
                             {t('local_music.duplicate_clear_cache')}
                         </Button>
+                        <span className="duplicate-music-modal__threshold-label">
+                            {t('local_music.duplicate_sample_current', { seconds: sampleSeconds })}
+                        </span>
                         <span className="duplicate-music-modal__threshold-label">
                             {t('local_music.duplicate_threshold')}
                         </span>

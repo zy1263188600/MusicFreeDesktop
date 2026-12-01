@@ -33,6 +33,8 @@ const defaultAppConfig: IAppConfig = {
     'download.intervalJitter': 0,
     'playCache.enabled': true,
     'playCache.maxSizeGB': 2,
+    'playCache.showProgress': true,
+    'localMusic.fingerprintSeconds': 120,
     'normal.musicListHideColumns': ['duration'],
     'backup.resumeBehavior': 'append',
     'normal.language': 'zh-CN',

@@ -22,6 +22,7 @@ import TextModal from './TextModal';
 import SearchLyricModal from './SearchLyricModal';
 import ScanFolderModal from './ScanFolderModal';
 import DuplicateMusicModal from './DuplicateMusicModal';
+import SimilarMusicModal from './SimilarMusicModal';
 import ThemeDetailModal from './ThemeDetailModal';
 import UpdateModal from './UpdateModal';
 import BackupProgressModal from './BackupProgressModal';
@@ -45,6 +46,7 @@ export const modalRegistry = {
     SearchLyricModal,
     ScanFolderModal,
     DuplicateMusicModal,
+    SimilarMusicModal,
     ThemeDetailModal,
     UpdateModal,
     BackupProgressModal,

@@ -35,6 +35,18 @@ import {
     currentLyricAtom,
 } from './store';
 
+/**
+ * DB / 插件返回的完整歌曲可能缺时长，而队列里的 slim 通常有。
+ * 补上后播放缓存才能算出前 120 秒字节，自动比对才能按时触发。
+ */
+function withSlimDuration(
+    item: IMusic.IMusicItem,
+    fallback: number | null | undefined,
+): IMusic.IMusicItem {
+    if (item.duration || !fallback) return item;
+    return { ...item, duration: fallback };
+}
+
 // ─── AppSync 桥接 ───
 
 /**
@@ -165,7 +177,10 @@ class TrackPlayer {
 
             // 获取完整数据并加载音源（不自动播放）
             const fullItem = await musicSheet.getRawMusicItem(savedMusic.platform, savedMusic.id);
-            const musicItem = fullItem ?? savedMusic;
+            const musicItem = withSlimDuration(
+                fullItem ?? (savedMusic as IMusic.IMusicItem),
+                savedMusic.duration,
+            );
 
             try {
                 // 优先使用已下载的本地文件，否则调用插件获取
@@ -269,7 +284,10 @@ class TrackPlayer {
         try {
             // 从 SQLite 获取完整数据（一首，一次 IPC）
             const fullItem = await musicSheet.getRawMusicItem(targetSlim.platform, targetSlim.id);
-            const musicItem: IMusic.IMusicItem = fullItem ?? (targetSlim as IMusic.IMusicItem);
+            const musicItem = withSlimDuration(
+                fullItem ?? (targetSlim as IMusic.IMusicItem),
+                targetSlim.duration,
+            );
 
             // 获取音源：优先使用已下载的本地文件
             const quality = store.get(qualityAtom);
@@ -452,7 +470,10 @@ class TrackPlayer {
             store.set(playerStateAtom, PlayerState.Buffering);
 
             const fullItem = await musicSheet.getRawMusicItem(current.platform, current.id);
-            const musicItem = fullItem ?? (current as IMusic.IMusicItem);
+            const musicItem = withSlimDuration(
+                fullItem ?? (current as IMusic.IMusicItem),
+                current.duration,
+            );
 
             // 切换音质：仅在音质匹配时使用本地文件
             const result = await this.resolveSource(musicItem, quality, {
@@ -682,7 +703,10 @@ class TrackPlayer {
         store.set(playerStateAtom, PlayerState.Buffering);
         try {
             const fullItem = await musicSheet.getRawMusicItem(target.platform, target.id);
-            const musicItem = fullItem ?? (target as IMusic.IMusicItem);
+            const musicItem = withSlimDuration(
+                fullItem ?? (target as IMusic.IMusicItem),
+                target.duration,
+            );
             const result = await this.resolveSource(musicItem, store.get(qualityAtom));
 
             if (!result?.url) throw new Error('No media source');

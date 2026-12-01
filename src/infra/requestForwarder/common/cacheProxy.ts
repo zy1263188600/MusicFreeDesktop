@@ -57,6 +57,8 @@ export interface ICacheProxyOptions {
     store: PlayCacheStore;
     httpAgent?: http.Agent;
     httpsAgent?: http.Agent;
+    /** 歌曲元数据时长（秒），用于计算前 120 秒前缀 */
+    duration?: number;
     /** 回源鉴权失败时，请求主进程用插件重新取源 */
     resolveSource?: (
         cacheKey: string,
@@ -65,6 +67,11 @@ export interface ICacheProxyOptions {
     getSourceOverride?: (
         cacheKey: string,
     ) => { url: string; headers?: Record<string, string> } | undefined;
+    /**
+     * 缓存条目创建或有新块落盘后触发（不 await，不能阻塞播放）。
+     * worker 用它检查前 120 秒是否已齐并生成音纹前缀文件。
+     */
+    onEntryUpdated?: (entry: IPlayCacheEntry) => void;
 }
 
 interface IUpstreamResponse {
@@ -470,6 +477,7 @@ async function fetchPiece(
     }
 
     await store.writePiece(entry, index, data);
+    options.onEntryUpdated?.(entry);
     return data;
 }
 
@@ -540,6 +548,7 @@ export async function handleCachedRequest(
                 contentType: probe.contentType,
                 etag: probe.etag,
                 lastModified: probe.lastModified,
+                duration: options.duration,
             });
             await store.writePiece(created, probe.pieceIndex, probe.data);
             return { kind: 'entry' as const, entry: created };
@@ -555,6 +564,12 @@ export async function handleCachedRequest(
     if (!entry) {
         throw new Error('cache entry missing after probe');
     }
+
+    // 旧条目可能没有时长；播放/下载再次经过时补上，供音纹前缀计算
+    if (options.duration && entry.meta.duration !== options.duration) {
+        void store.setDuration(entry, options.duration);
+    }
+    options.onEntryUpdated?.(entry);
 
     // 后续块使用当前最新的音源（可能刚从 override 刷新）
     const source = resolveSource();

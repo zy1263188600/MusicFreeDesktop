@@ -3,7 +3,10 @@
 // ============================================================================
 
 import { memo } from 'react';
-import { useProgress } from '@renderer/mainWindow/core/trackPlayer/hooks';
+import { useTranslation } from 'react-i18next';
+import { useProgress, useCurrentMusic } from '@renderer/mainWindow/core/trackPlayer/hooks';
+import { usePlayCachePercent } from '@renderer/mainWindow/core/playCacheProgress/store';
+import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { ProgressBar as UIProgressBar } from '../../ui/ProgressBar';
 import { useProgressDrag } from '@renderer/mainWindow/hooks/useProgressDrag';
 import formatDuration from '@common/formatDuration';
@@ -15,14 +18,27 @@ import formatDuration from '@common/formatDuration';
  * 避免每秒多次触发整个 PlayerBar 重渲染。
  */
 const ProgressBar = memo(function ProgressBar() {
+    const { t } = useTranslation();
     const progress = useProgress();
+    const currentMusic = useCurrentMusic();
+    const cachePercent = usePlayCachePercent(currentMusic);
+    const [showCacheProgress] = useConfigValue('playCache.showProgress');
+    const cachedPercent = showCacheProgress === false ? 0 : cachePercent;
     const { displayValue, handleChange, handleDragStart, handleDragEnd } =
         useProgressDrag(progress);
+
+    const cachedPercentText = Math.round(cachedPercent);
+    const cacheTitle =
+        cachedPercentText > 0
+            ? t('playback.cache_progress', { percent: cachedPercentText })
+            : undefined;
 
     return (
         <UIProgressBar
             className="l-player-bar__progress"
             value={displayValue}
+            buffered={cachedPercent}
+            title={cacheTitle}
             variant="slim"
             interactive
             onChange={handleChange}

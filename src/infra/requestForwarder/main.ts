@@ -23,7 +23,17 @@ import type {
     IWorkerMessage,
 } from '@appTypes/infra/requestForwarder';
 import appConfig from '@infra/appConfig/main';
-import { CACHE_KEY_PARAM, IPC, PLAY_CACHE_DIR_NAME, TOKEN_PARAM } from './common/constant';
+import {
+    DEFAULT_FINGERPRINT_SECONDS,
+    normalizeFingerprintSeconds,
+} from '@infra/audioFingerprint/common/constant';
+import {
+    CACHE_KEY_PARAM,
+    DURATION_PARAM,
+    IPC,
+    PLAY_CACHE_DIR_NAME,
+    TOKEN_PARAM,
+} from './common/constant';
 import { parsePlayCacheKey } from './common/cacheKey';
 import { readCacheMetaFiles } from './common/cacheStore';
 
@@ -51,6 +61,8 @@ class RequestForwarder {
         | null = null;
     /** 等待 worker 返回的缓存删除请求 */
     private pendingCacheDeletes = new Map<string, (deleted: number) => void>();
+    /** 当前音纹采样时长（秒），与 audioFingerprint 的配置保持一致 */
+    private fingerprintSeconds = DEFAULT_FINGERPRINT_SECONDS;
 
     /**
      * 访问令牌：每次应用启动生成一次，worker 重启时沿用，
@@ -83,6 +95,28 @@ class RequestForwarder {
             this.deleteCacheEntries(cacheKeys),
         );
         ipcMain.handle(IPC.CLEAR_CACHE, () => this.clearCache());
+        appConfig.onConfigUpdated((patch) => {
+            if ('localMusic.fingerprintSeconds' in patch) {
+                this.setFingerprintSeconds(patch['localMusic.fingerprintSeconds']);
+            }
+        });
+
+        ipcMain.on(IPC.PLAYBACK_STARTED, (_evt, cacheKey: unknown) => {
+            if (typeof cacheKey === 'string' && cacheKey) {
+                this.postToWorker({ type: 'playback-started', cacheKey });
+            }
+        });
+        ipcMain.on(IPC.UPDATE_CACHE_DURATION, (_evt, cacheKey: unknown, duration: unknown) => {
+            if (
+                typeof cacheKey === 'string' &&
+                cacheKey &&
+                typeof duration === 'number' &&
+                Number.isFinite(duration) &&
+                duration > 0
+            ) {
+                this.postToWorker({ type: 'update-duration', cacheKey, duration });
+            }
+        });
 
         const startPrune = () => {
             if (this.pruneTimer) return;
@@ -146,8 +180,14 @@ class RequestForwarder {
     /**
      * 构建代理 URL（主进程侧）。
      * 供下载器、指纹等主进程客户端复用；渲染进程使用同名方法。
+     * duration 会写入缓存 meta，供 worker 计算前 120 秒音纹前缀。
      */
-    public buildProxyUrl(url: string, headers?: Record<string, string>, cacheKey?: string): string {
+    public buildProxyUrl(
+        url: string,
+        headers?: Record<string, string>,
+        cacheKey?: string,
+        duration?: number,
+    ): string {
         if (this.port === null) return url;
         try {
             const protocol = new URL(url).protocol;
@@ -165,6 +205,9 @@ class RequestForwarder {
         if (cacheKey) {
             params.set(CACHE_KEY_PARAM, cacheKey);
         }
+        if (duration && Number.isFinite(duration) && duration > 0) {
+            params.set(DURATION_PARAM, String(duration));
+        }
         return `http://127.0.0.1:${this.port}/?${params.toString()}`;
     }
 
@@ -172,6 +215,15 @@ class RequestForwarder {
     public updateWorkerProxy(proxyUrl: string | null): void {
         this.lastProxyUrl = proxyUrl;
         this.postToWorker({ type: 'update-proxy', proxyUrl });
+    }
+
+    /** 同步音纹采样时长；worker 会清理旧的前缀文件并重新检测当前歌曲 */
+    public setFingerprintSeconds(seconds: unknown): void {
+        this.fingerprintSeconds = normalizeFingerprintSeconds(seconds);
+        this.postToWorker({
+            type: 'set-fingerprint-seconds',
+            seconds: this.fingerprintSeconds,
+        });
     }
 
     /** 关闭模块，停止 worker */
@@ -475,6 +527,7 @@ class RequestForwarder {
                     type: 'init',
                     token: this.token,
                     cacheDir: this.cacheDir ?? undefined,
+                    fingerprintSeconds: this.fingerprintSeconds,
                 });
             }
         });
@@ -495,6 +548,8 @@ class RequestForwarder {
                     if (this.lastProxyUrl !== null) {
                         this.updateWorkerProxy(this.lastProxyUrl);
                     }
+                    // 重新同步音纹采样时长（init 已带，但 ready 前可能被改过）
+                    this.setFingerprintSeconds(this.fingerprintSeconds);
                     break;
                 }
                 case 'error': {
@@ -507,6 +562,16 @@ class RequestForwarder {
                 }
                 case 'delete-cache-result': {
                     this.pendingCacheDeletes.get(message.requestId)?.(message.deleted);
+                    break;
+                }
+                case 'fingerprint-ready': {
+                    // 前 120 秒缓存已齐：交给渲染进程计算音纹并比对本地库
+                    this.windowManager?.broadcast(IPC.FINGERPRINT_READY, message.payload);
+                    break;
+                }
+                case 'cache-progress': {
+                    // 进度条第二层：当前歌曲已缓存字节 / 总字节
+                    this.windowManager?.broadcast(IPC.CACHE_PROGRESS, message.payload);
                     break;
                 }
             }

@@ -10,7 +10,7 @@ export interface ProgressBarProps extends Omit<
 > {
     /** 进度值 0–100 */
     value?: number;
-    /** 缓冲进度 0–100（仅 slim 变体可见） */
+    /** 缓存/缓冲进度 0–100（仅 slim 变体可见） */
     buffered?: number;
     /** 变体 */
     variant?: ProgressBarVariant;
@@ -101,7 +101,7 @@ const ProgressBar = forwardRef<HTMLDivElement, ProgressBarProps>(
         return (
             <div ref={ref} className={wrapperClassNames} {...rest}>
                 <div ref={trackRef} className="progress-bar__track" onMouseDown={handleMouseDown}>
-                    {/* 缓冲条（仅 slim） */}
+                    {/* 缓存/缓冲进度（仅 slim） */}
                     {variant === 'slim' && safeBuffered > 0 && (
                         <div
                             className="progress-bar__buffered"

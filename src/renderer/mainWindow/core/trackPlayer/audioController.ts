@@ -12,6 +12,7 @@ import { PlayerState, ErrorReason } from '@common/constant';
 import requestForwarder from '@infra/requestForwarder/renderer';
 import { buildPlayCacheKey } from '@infra/requestForwarder/common/cacheKey';
 import appConfig from '@infra/appConfig/renderer';
+import { notePlaybackStarted } from '@renderer/mainWindow/core/similarity';
 
 // ─── 事件类型 ───
 
@@ -60,6 +61,9 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     private _playerState: PlayerState = PlayerState.None;
     private _sourceId = 0; // fetch 竞态守卫
     private _currentBlobUrl: string | null = null; // 追踪 blob URL 防止内存泄漏
+    /** 当前走缓存代理的 cacheKey；用于把播放器读到的真实时长回写缓存 */
+    private _currentCacheKey: string | null = null;
+    private _lastReportedDuration = 0;
 
     get playerState(): PlayerState {
         return this._playerState;
@@ -78,6 +82,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     }
 
     prepareTrack(musicItem: IMusicItemSlim): void {
+        this._currentCacheKey = null;
+        this._lastReportedDuration = 0;
         navigator.mediaSession.metadata = new MediaMetadata({
             title: musicItem.title,
             artist: musicItem.artist,
@@ -94,6 +100,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.destroyHls();
         this.revokeBlobUrl();
         this.setPlayerState(PlayerState.None);
+        this._currentCacheKey = null;
+        this._lastReportedDuration = 0;
         const sourceId = ++this._sourceId;
 
         // 从 URL 的 userinfo 部分提取 Basic Auth（如 http://user:pass@host/...）
@@ -128,11 +136,21 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             appConfig.getConfigByKey('playCache.enabled') !== false
                 ? buildPlayCacheKey(musicItem.platform, musicItem.id, source.quality)
                 : undefined;
-        const proxyUrl = requestForwarder.buildProxyUrl(url, headers ?? undefined, cacheKey);
+        const proxyUrl = requestForwarder.buildProxyUrl(
+            url,
+            headers ?? undefined,
+            cacheKey,
+            musicItem.duration,
+        );
         const needsProxy = !!headers || !!cacheKey;
 
         // 代理可用：播放、下载、指纹共享同一份块缓存
         if (needsProxy && proxyUrl !== url) {
+            if (cacheKey) {
+                this._currentCacheKey = cacheKey;
+                // 先展示「等待缓存 120 秒」，并允许 worker 对失败过的检测重试
+                notePlaybackStarted(musicItem, cacheKey);
+            }
             this.audio.src = proxyUrl;
             return;
         }
@@ -190,6 +208,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
     reset(): void {
         this.setPlayerState(PlayerState.None);
+        this._currentCacheKey = null;
+        this._lastReportedDuration = 0;
         this.revokeBlobUrl();
         this.audio.src = '';
         this.audio.removeAttribute('src');
@@ -236,6 +256,11 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             });
         };
 
+        // 插件元数据常缺 duration；播放器解析出真实时长后回写缓存，
+        // worker 才能按「前 120 秒字节」提前生成检测样本。
+        this.audio.onloadedmetadata = () => this.reportCacheDuration();
+        this.audio.ondurationchange = () => this.reportCacheDuration();
+
         this.audio.onvolumechange = () => {
             this.emit('volumeChange', this.audio.volume);
         };
@@ -250,6 +275,18 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             this._playerState = state;
             this.emit('stateChange', state);
         }
+    }
+
+    /** 把音频元素解析出的真实时长回写缓存条目（插件元数据可能为 null） */
+    private reportCacheDuration(): void {
+        const cacheKey = this._currentCacheKey;
+        if (!cacheKey) return;
+        const duration = this.audio.duration;
+        if (!Number.isFinite(duration) || duration <= 0) return;
+        if (Math.abs(duration - this._lastReportedDuration) < 0.5) return;
+
+        this._lastReportedDuration = duration;
+        requestForwarder.setCacheDuration(cacheKey, duration);
     }
 
     // ─── HLS ───

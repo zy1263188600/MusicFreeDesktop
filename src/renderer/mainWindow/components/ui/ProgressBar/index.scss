@@ -23,13 +23,14 @@
         background: var(--color-fill-neutral);
     }
 
-    // ── 缓冲条（player 专属） ──
+    // ── 缓存进度（player 专属）：比轨道亮、比播放填充淡 ──
     &__buffered {
         position: absolute;
         inset: 0;
         border-radius: var(--radius-pill);
-        background: rgba(255, 255, 255, 0.06);
+        background: color-mix(in srgb, var(--color-fill-brand) 26%, transparent);
         pointer-events: none;
+        transition: width var(--duration-fast) var(--ease-standard);
     }
 
     // ── 填充条 ──

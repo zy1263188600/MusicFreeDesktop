@@ -40,7 +40,9 @@ const mod = {
         marksSizeBytes: number;
     }> => ipcRenderer.invoke(IPC.CACHE_INFO),
 
-    clearCache: (): Promise<{ ok: boolean }> => ipcRenderer.invoke(IPC.CLEAR_CACHE),
+    /** 清空指纹缓存；keepMarks=true 时保留用户手动版本标记 */
+    clearCache: (keepMarks?: boolean): Promise<{ ok: boolean }> =>
+        ipcRenderer.invoke(IPC.CLEAR_CACHE, keepMarks),
 
     pruneCache: (keepPaths: string[]): Promise<{ removed: number }> =>
         ipcRenderer.invoke(IPC.PRUNE_CACHE, keepPaths),

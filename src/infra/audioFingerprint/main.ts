@@ -18,9 +18,21 @@ import fsp from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
 import type { IAppConfigReader } from '@appTypes/infra/appConfig';
-import { IPC, FPCALC_BIN_DIRS } from './common/constant';
+import {
+    IPC,
+    FPCALC_BIN_DIRS,
+    DEFAULT_FINGERPRINT_SECONDS,
+    normalizeFingerprintSeconds,
+} from './common/constant';
 
-type CacheEntry = { mtimeMs: number; size: number; fingerprint: number[]; duration: number };
+type CacheEntry = {
+    mtimeMs: number;
+    size: number;
+    fingerprint: number[];
+    duration: number;
+    /** 计算该指纹时使用的采样时长；旧缓存无此字段时按默认 120 秒 */
+    sampleSeconds?: number;
+};
 
 function resolveFpcalcBinary(): string {
     const plat =
@@ -66,11 +78,17 @@ async function readCacheFile(cacheFile: string): Promise<Record<string, CacheEnt
     }
 }
 
-async function runFpcalc(filePath: string): Promise<{ fingerprint: number[]; duration: number }> {
+async function runFpcalc(
+    filePath: string,
+    sampleSeconds: number,
+): Promise<{ fingerprint: number[]; duration: number }> {
     const bin = resolveFpcalcBinary();
     return new Promise((resolve, reject) => {
         // -json -raw：官方推荐的机器可读输出；-raw 让 fingerprint 为原始整数数组
-        const child = spawn(bin, ['-json', '-raw', filePath], { windowsHide: true });
+        // -length：只分析前 N 秒，和缓存/播放侧的采样时长保持一致
+        const child = spawn(bin, ['-json', '-raw', '-length', String(sampleSeconds), filePath], {
+            windowsHide: true,
+        });
         let out = '';
         let err = '';
         const timer = setTimeout(() => {
@@ -159,6 +177,22 @@ class AudioFingerprintManager {
         return this.memCache;
     }
 
+    /** 当前配置的采样时长（秒） */
+    private getSampleSeconds(): number {
+        return normalizeFingerprintSeconds(
+            this.appConfig?.getConfigByKey('localMusic.fingerprintSeconds'),
+        );
+    }
+
+    /** 旧缓存没有 sampleSeconds 字段，视为默认 120 秒 */
+    private cacheMatches(
+        entry: CacheEntry | undefined,
+        sampleSeconds: number,
+    ): entry is CacheEntry {
+        if (!entry) return false;
+        return (entry.sampleSeconds ?? DEFAULT_FINGERPRINT_SECONDS) === sampleSeconds;
+    }
+
     private enqueueCacheWrite<T>(task: () => Promise<T>): Promise<T> {
         const run = this.cacheWriteChain.then(task, task);
         this.cacheWriteChain = run.catch((): undefined => undefined);
@@ -207,8 +241,14 @@ class AudioFingerprintManager {
                 const st = await fsp.stat(filePath);
                 if (!st.isFile()) return { status: 'error', message: '不是有效文件' };
                 const cache = await this.getMemCache();
+                const sampleSeconds = this.getSampleSeconds();
                 const hit = cache[filePath];
-                if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+                if (
+                    hit &&
+                    this.cacheMatches(hit, sampleSeconds) &&
+                    hit.mtimeMs === st.mtimeMs &&
+                    hit.size === st.size
+                ) {
                     return {
                         status: 'success',
                         fingerprint: hit.fingerprint,
@@ -216,12 +256,13 @@ class AudioFingerprintManager {
                         cached: true,
                     };
                 }
-                const r = await runFpcalc(filePath);
+                const r = await runFpcalc(filePath, sampleSeconds);
                 cache[filePath] = {
                     mtimeMs: st.mtimeMs,
                     size: st.size,
                     fingerprint: r.fingerprint,
                     duration: r.duration,
+                    sampleSeconds,
                 };
                 this.pendingWrites += 1;
                 // 攒够一批就刷一次，杀进程/断电最多丢一批。
@@ -242,6 +283,7 @@ class AudioFingerprintManager {
 
         ipcMain.handle(IPC.PREFLIGHT, async (_evt, filePaths: string[]) => {
             const cache = await this.getMemCache();
+            const sampleSeconds = this.getSampleSeconds();
             const hits: Array<{ path: string; fingerprint: number[]; duration: number }> = [];
             const misses: string[] = [];
             const errors: Array<{ path: string; message: string }> = [];
@@ -260,7 +302,12 @@ class AudioFingerprintManager {
                             continue;
                         }
                         const hit = cache[filePath];
-                        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+                        if (
+                            hit &&
+                            this.cacheMatches(hit, sampleSeconds) &&
+                            hit.mtimeMs === st.mtimeMs &&
+                            hit.size === st.size
+                        ) {
                             hits.push({
                                 path: filePath,
                                 fingerprint: hit.fingerprint,
@@ -335,7 +382,7 @@ class AudioFingerprintManager {
             }
         });
 
-        ipcMain.handle(IPC.CLEAR_CACHE, async () => {
+        ipcMain.handle(IPC.CLEAR_CACHE, async (_evt, keepMarks = false) => {
             if (this.flushTimer) {
                 clearTimeout(this.flushTimer);
                 this.flushTimer = null;
@@ -347,10 +394,12 @@ class AudioFingerprintManager {
                 } catch {
                     // 缓存文件不存在也算成功
                 }
-                try {
-                    await fsp.unlink(marksPath(this.appConfig));
-                } catch {
-                    // 标记与缓存共存亡：清库顺手清掉
+                if (!keepMarks) {
+                    try {
+                        await fsp.unlink(marksPath(this.appConfig));
+                    } catch {
+                        // 标记与缓存共存亡：清库顺手清掉
+                    }
                 }
                 return { ok: true };
             });

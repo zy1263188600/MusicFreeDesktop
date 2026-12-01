@@ -31,7 +31,7 @@ interface IMod {
         count: number;
         marksSizeBytes: number;
     }>;
-    clearCache(): Promise<{ ok: boolean }>;
+    clearCache(keepMarks?: boolean): Promise<{ ok: boolean }>;
     pruneCache(keepPaths: string[]): Promise<{ removed: number }>;
     loadMarks(): Promise<string[]>;
     saveMarks(marks: string[]): Promise<{ ok: boolean }>;
@@ -69,8 +69,9 @@ class AudioFingerprintRenderer {
         return mod.cacheInfo();
     }
 
-    public clearCache() {
-        return mod.clearCache();
+    /** 清空指纹缓存；keepMarks=true 时保留手动版本标记 */
+    public clearCache(keepMarks?: boolean) {
+        return mod.clearCache(keepMarks);
     }
 
     public pruneCache(keepPaths: string[]) {

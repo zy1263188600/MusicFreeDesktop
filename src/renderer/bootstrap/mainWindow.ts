@@ -22,6 +22,8 @@ import mediaMeta from '@infra/mediaMeta/renderer';
 import downloadManager from '@infra/downloadManager/renderer';
 import localMusic from '@infra/localMusic/renderer';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
+import similarity from '@renderer/mainWindow/core/similarity';
+import playCacheProgress from '@renderer/mainWindow/core/playCacheProgress';
 import { runPostBootstrapTasks } from './postBootstrap';
 import { setupCommandHandlers } from '@renderer/mainWindow/core/commandHandlers';
 import { syncKV } from '@renderer/common/kvStore';
@@ -61,6 +63,10 @@ export default async function bootstrapMainWindow(): Promise<void> {
         downloadManager.setup(),
         localMusic.setup(),
     ]);
+
+    // Phase 2.5: 订阅播放缓存事件（依赖 requestForwarder 已就绪）
+    similarity.setup();
+    playCacheProgress.setup();
 
     // Phase 3: 依赖 appConfig + appSync 的模块
     shortCut.setup({

@@ -8,6 +8,20 @@ export const FPCALC_BIN_DIRS = {
     linux: 'linux-x64',
 } as const;
 
+/** 默认音纹采样时长（秒），与 fpcalc 默认值一致 */
+export const DEFAULT_FINGERPRINT_SECONDS = 120;
+/** 可选的采样时长（秒） */
+export const FINGERPRINT_LENGTH_OPTIONS = [60, 90, 120, 180] as const;
+/** 采样时长允许范围 */
+export const MIN_FINGERPRINT_SECONDS = 30;
+export const MAX_FINGERPRINT_SECONDS = 600;
+
+export function normalizeFingerprintSeconds(value: unknown): number {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return DEFAULT_FINGERPRINT_SECONDS;
+    return Math.min(MAX_FINGERPRINT_SECONDS, Math.max(MIN_FINGERPRINT_SECONDS, Math.round(n)));
+}
+
 /** IPC 通道 */
 export const IPC = {
     /** invoke: 检查 fpcalc 二进制是否存在且可执行 */

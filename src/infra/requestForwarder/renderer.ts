@@ -8,10 +8,17 @@
 
 import type {
     IPlayCacheEntryInfo,
+    IPlayCacheFingerprintReady,
     IPlayCacheInfo,
+    IPlayCacheProgress,
     IRequestForwarderInfo,
 } from '@appTypes/infra/requestForwarder';
-import { CACHE_KEY_PARAM, CONTEXT_BRIDGE_KEY, TOKEN_PARAM } from './common/constant';
+import {
+    CACHE_KEY_PARAM,
+    CONTEXT_BRIDGE_KEY,
+    DURATION_PARAM,
+    TOKEN_PARAM,
+} from './common/constant';
 
 interface IMod {
     getInfo(): Promise<IRequestForwarderInfo | null>;
@@ -20,6 +27,10 @@ interface IMod {
     getCacheEntries(): Promise<IPlayCacheEntryInfo[]>;
     deleteCacheEntries(cacheKeys: string[]): Promise<number>;
     clearCache(): Promise<IPlayCacheInfo>;
+    onFingerprintReady(callback: (payload: IPlayCacheFingerprintReady) => void): () => void;
+    onCacheProgress(callback: (payload: IPlayCacheProgress) => void): () => void;
+    notifyPlaybackStarted(cacheKey: string): void;
+    updateCacheDuration(cacheKey: string, duration: number): void;
 }
 
 const mod = window[CONTEXT_BRIDGE_KEY as any] as unknown as IMod;
@@ -89,9 +100,15 @@ class RequestForwarder {
      * @param url 目标音频 URL
      * @param headers 需要附加的自定义 HTTP 头
      * @param cacheKey 播放缓存 key；传入后代理会把字节按块缓存，供播放/下载/指纹共享
+     * @param duration 歌曲元数据时长（秒），worker 用它计算前 120 秒前缀
      * @returns 代理 URL 或原始 URL
      */
-    buildProxyUrl(url: string, headers?: Record<string, string>, cacheKey?: string): string {
+    buildProxyUrl(
+        url: string,
+        headers?: Record<string, string>,
+        cacheKey?: string,
+        duration?: number,
+    ): string {
         const info = this.info;
         if (info === null || !this.isProxyRequired(url)) {
             return url;
@@ -106,6 +123,9 @@ class RequestForwarder {
         }
         if (cacheKey) {
             params.set(CACHE_KEY_PARAM, cacheKey);
+        }
+        if (duration && Number.isFinite(duration) && duration > 0) {
+            params.set(DURATION_PARAM, String(duration));
         }
 
         return `http://127.0.0.1:${info.port}/?${params.toString()}`;
@@ -129,6 +149,32 @@ class RequestForwarder {
     /** 清空播放缓存 */
     clearCache(): Promise<IPlayCacheInfo> {
         return mod.clearCache();
+    }
+
+    /** 监听前 120 秒缓存已齐事件（用于自动相似检测） */
+    onFingerprintReady(callback: (payload: IPlayCacheFingerprintReady) => void): () => void {
+        return typeof mod.onFingerprintReady === 'function'
+            ? mod.onFingerprintReady(callback)
+            : () => {};
+    }
+
+    /** 监听当前歌曲的播放缓存进度 */
+    onCacheProgress(callback: (payload: IPlayCacheProgress) => void): () => void {
+        return typeof mod.onCacheProgress === 'function' ? mod.onCacheProgress(callback) : () => {};
+    }
+
+    /** 通知 worker 某首歌开始播放，清除已通知标记以支持失败重试 */
+    notifyPlaybackStarted(cacheKey: string): void {
+        if (typeof mod.notifyPlaybackStarted === 'function') {
+            mod.notifyPlaybackStarted(cacheKey);
+        }
+    }
+
+    /** 播放器读到真实时长后回写缓存条目（插件元数据可能为 null） */
+    setCacheDuration(cacheKey: string, duration: number): void {
+        if (typeof mod.updateCacheDuration === 'function') {
+            mod.updateCacheDuration(cacheKey, duration);
+        }
     }
 
     /**

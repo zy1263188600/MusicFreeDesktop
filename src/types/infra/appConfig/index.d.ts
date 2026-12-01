@@ -75,6 +75,8 @@ interface _IAppConfig {
     'playCache.enabled': boolean;
     /** 播放缓存上限（GB），超过后按最近访问清理 */
     'playCache.maxSizeGB': number;
+    /** 是否在播放进度条上显示缓存进度 */
+    'playCache.showProgress': boolean;
 
     /** 是否自动升级插件 */
     'plugin.autoUpdatePlugin': boolean;
@@ -105,6 +107,8 @@ interface _IAppConfig {
     'localMusic.minDurationSec': number;
     /** 本地音乐：歌曲指纹缓存目录，为空时随 userData */
     'localMusic.fingerprintCacheDir': string;
+    /** 本地音乐：音纹采样时长（秒），修改后需要清空指纹缓存 */
+    'localMusic.fingerprintSeconds': number;
 
     /** 不需要用户配置的数据 */
     'private.mainWindowSize': ISize;
