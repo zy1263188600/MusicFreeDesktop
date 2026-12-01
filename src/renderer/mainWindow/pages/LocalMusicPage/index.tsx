@@ -82,13 +82,6 @@ export default function LocalMusicPage() {
     const duplicateScanning = useAtomValue(duplicateScanningAtom);
     const duplicateRuns = Object.values(duplicateScanning);
     const duplicateActive = duplicateRuns.length > 0;
-    const duplicatePct = duplicateActive
-        ? Math.round(
-              (duplicateRuns.reduce((sum, r) => sum + (r.total ? r.done / r.total : 0), 0) /
-                  duplicateRuns.length) *
-                  100,
-          )
-        : 0;
 
     // ── Tab 项（带计数） ──
     const tabItems = useMemo<TabItem[]>(() => {
@@ -159,15 +152,12 @@ export default function LocalMusicPage() {
                         variant="secondary"
                         size="md"
                         icon={<Copy size={16} />}
+                        loading={duplicateActive}
+                        loadingClickable
                         onClick={() => showModal('DuplicateMusicModal')}
                     >
                         {t('local_music.duplicate_songs')}
                     </Button>
-                    {duplicateActive && (
-                        <span className="p-local-music__dedup-status">
-                            {t('local_music.duplicate_scanning', { pct: duplicatePct })}
-                        </span>
-                    )}
                 </div>
             </div>
 
